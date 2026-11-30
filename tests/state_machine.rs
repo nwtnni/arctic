@@ -4,14 +4,13 @@ use core::borrow::Borrow as _;
 use core::convert::Infallible;
 use core::fmt::Debug;
 use core::ops::ControlFlow;
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
+use arctic::test::Op;
+use indexset::BTreeMap;
+use indexset::Entry;
 use proptest::arbitrary::Arbitrary;
 use proptest::prelude::Just;
 use proptest::prelude::Strategy as _;
-use proptest::prop_oneof;
-use proptest::sample::Selector;
 use proptest_state_machine::ReferenceStateMachine;
 use proptest_state_machine::StateMachineTest;
 
@@ -70,19 +69,15 @@ macro_rules! impl_suite {
 impl_suite!(sequential, Sequential);
 impl_suite!(concurrent, Concurrent);
 
-#[derive(Clone, Debug)]
-pub enum Transition<K, V> {
-    Upsert(K, V),
-    Update(K, V),
-    Insert(K, V),
-    Remove(K),
-    Get(K),
-    Range { descend: bool, lower: K, upper: K },
-}
-
 #[derive(Debug, Clone)]
-struct Map<K, V> {
+struct Map<K, V>
+where
+    K: Ord,
+{
     map: BTreeMap<K, V>,
+
+    lower: Option<K>,
+    upper: Option<K>,
     prev: Option<V>,
 }
 
@@ -92,77 +87,72 @@ where
     V: Arbitrary + Clone + Debug + 'static,
 {
     type State = Self;
-    type Transition = Transition<K, V>;
+    type Transition = Op<K, V>;
 
     fn init_state() -> proptest::prelude::BoxedStrategy<Self::State> {
         Just(Self {
             map: BTreeMap::new(),
+            lower: None,
+            upper: None,
             prev: None,
         })
         .boxed()
     }
 
-    fn transitions(state: &Self::State) -> proptest::prelude::BoxedStrategy<Self::Transition> {
-        prop_oneof![
-            1 => (K::arbitrary(), V::arbitrary()).prop_map(|(key, value)| Transition::Upsert(key, value)),
-            1 => (K::arbitrary(), V::arbitrary()).prop_map(|(key, value)| Transition::Update(key, value)),
-            1 => (K::arbitrary(), V::arbitrary()).prop_map(|(key, value)| Transition::Insert(key, value)),
-            1 => K::arbitrary().prop_map(|key| Transition::Get(key)),
-
-            1 => proptest::prelude::any::<Selector>().prop_map({
-                let state = state.clone();
-                move |selector| {
-                    let key = if state.map.is_empty() {
-                        K::default()
-                    } else {
-                        selector.select(state.map.keys()).clone()
-                    };
-                    Transition::Remove(key)
-                }
-            }),
-            1 => (bool::arbitrary(), K::arbitrary(), proptest::prelude::any::<Selector>()).prop_map({
-                let state = state.clone();
-                move |(descend, random, selector)| {
-                    if state.map.is_empty() {
-                        return Transition::Range { descend, lower: K::default(), upper: K::default() };
-                    }
-
-                    let mut lower = random;
-                    let mut upper = selector.select(state.map.keys()).clone();
-
-                    if lower > upper {
-                        core::mem::swap(&mut lower, &mut upper);
-                    }
-
-                    Transition::Range { descend, lower, upper }
-                }
-            })
-        ].boxed()
+    fn transitions(_: &Self::State) -> proptest::prelude::BoxedStrategy<Self::Transition> {
+        proptest::arbitrary::any::<Op<_, _>>()
     }
 
     fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
         match transition {
-            Transition::Upsert(key, value) => {
-                state.prev = state.map.insert(key.clone(), value.clone());
+            Op::Upsert(key, value) => {
+                let key = key.resolve(&state.map);
+                state.lower = Some(key.clone());
+                state.prev = state.map.insert(key, value.clone());
             }
-            Transition::Update(key, value) => match state.map.entry(key.clone()) {
-                Entry::Occupied(mut entry) => state.prev = Some(entry.insert(value.clone())),
-                Entry::Vacant(_) => state.prev = None,
-            },
-            Transition::Insert(key, value) => match state.map.entry(key.clone()) {
-                Entry::Vacant(entry) => {
-                    state.prev = None;
-                    entry.insert(value.clone());
+            Op::Update(key, value) => {
+                let key = key.resolve(&state.map);
+                state.lower = Some(key.clone());
+                state.prev = match state.map.entry(key) {
+                    Entry::Occupied(mut entry) => Some(entry.insert(value.clone())),
+                    Entry::Vacant(_) => None,
                 }
-                Entry::Occupied(entry) => {
-                    state.prev = Some(entry.get().clone());
-                }
-            },
-            Transition::Remove(key) => {
-                state.prev = state.map.remove(key);
             }
-            Transition::Get(_) | Transition::Range { .. } => (),
+            Op::Insert(key, value) => {
+                let key = key.resolve(&state.map);
+                state.lower = Some(key.clone());
+                state.prev = match state.map.entry(key) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(value.clone());
+                        None
+                    }
+                    Entry::Occupied(entry) => Some(entry.get().clone()),
+                }
+            }
+            Op::Remove(key) => {
+                let key = key.resolve(&state.map);
+                state.lower = Some(key.clone());
+                state.prev = state.map.remove(&key);
+            }
+            Op::Get(key) => {
+                let key = key.resolve(&state.map);
+                state.lower = Some(key.clone());
+                state.prev = state.map.get(&key).cloned();
+            }
+            Op::Range {
+                descend: _,
+                lower,
+                upper,
+            } => {
+                let lower = lower.resolve(&state.map);
+                let upper = upper.resolve(&state.map);
+
+                state.lower = Some(lower.clone());
+                state.upper = Some(upper.clone());
+                state.prev = None;
+            }
         }
+
         state
     }
 }
@@ -191,7 +181,8 @@ where
         transition: <Self::Reference as ReferenceStateMachine>::Transition,
     ) -> Self::SystemUnderTest {
         match transition {
-            Transition::Upsert(key, value) => {
+            Op::Upsert(_, value) => {
+                let key = expected.lower.clone().unwrap();
                 let upserted = state.0.upsert(K::as_insert(&key), value.clone());
                 match upserted {
                     Ok((old, new)) => {
@@ -203,19 +194,23 @@ where
 
                 assert_eq!(state.0.get(key.borrow()), Some(&value));
             }
-            Transition::Update(key, value) => match state.0.update(key.borrow(), value.clone()) {
-                Ok((old, new)) => {
-                    assert_eq!(Some(&old), expected.prev.as_ref());
-                    assert_eq!(new, &value);
-                    assert_eq!(state.0.get(key.borrow()), Some(&value));
+            Op::Update(_, value) => {
+                let key = expected.lower.clone().unwrap();
+                match state.0.update(key.borrow(), value.clone()) {
+                    Ok((old, new)) => {
+                        assert_eq!(Some(&old), expected.prev.as_ref());
+                        assert_eq!(new, &value);
+                        assert_eq!(state.0.get(key.borrow()), Some(&value));
+                    }
+                    Err(new) => {
+                        assert!(expected.prev.is_none());
+                        assert!(state.0.get(key.borrow()).is_none());
+                        assert_eq!(new, value);
+                    }
                 }
-                Err(new) => {
-                    assert!(expected.prev.is_none());
-                    assert!(state.0.get(key.borrow()).is_none());
-                    assert_eq!(new, value);
-                }
-            },
-            Transition::Insert(key, value) => {
+            }
+            Op::Insert(_, value) => {
+                let key = expected.lower.clone().unwrap();
                 match state.0.insert(K::as_insert(&key), value.clone()) {
                     Ok(new) => {
                         assert_eq!(new, &value);
@@ -232,19 +227,28 @@ where
                     }
                 }
             }
-            Transition::Remove(key) => {
+            Op::Remove(_) => {
+                let key = expected.lower.clone().unwrap();
                 let removed = state.0.remove(K::borrow(&key));
                 assert_eq!(removed, expected.prev);
                 assert!(state.0.get(key.borrow()).is_none());
             }
-            Transition::Get(key) => {
-                assert_eq!(state.0.get(key.borrow()), expected.map.get(key.borrow()));
+            Op::Get(_) => {
+                let key = expected.lower.clone().unwrap();
+                assert_eq!(state.0.get(key.borrow()), expected.prev.as_ref());
             }
-            Transition::Range {
+            Op::Range {
                 descend,
-                lower,
-                upper,
+                lower: _,
+                upper: _,
             } => {
+                let mut lower = expected.lower.clone().unwrap();
+                let mut upper = expected.upper.clone().unwrap();
+
+                if lower > upper {
+                    core::mem::swap(&mut lower, &mut upper);
+                }
+
                 let actual = state.0.range(lower.borrow()..=upper.borrow());
                 let expected = expected.map.range::<K, _>(lower.clone()..=upper.clone());
                 let mut expected = if descend {
@@ -342,29 +346,34 @@ where
         transition: <Self::Reference as ReferenceStateMachine>::Transition,
     ) -> Self::SystemUnderTest {
         match transition {
-            Transition::Upsert(key, value) => {
+            Op::Upsert(_, value) => {
+                let key = expected.lower.clone().unwrap();
                 let upserted = state.0.upsert(K::as_insert(&key), value.clone());
                 assert_eq!(upserted.old(), expected.prev.as_ref());
                 assert_eq!(upserted.new(), &value);
                 drop(upserted);
                 assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
             }
-            Transition::Update(key, value) => match state.0.update(key.borrow(), value.clone()) {
-                Ok(updated) => {
-                    assert_eq!(
-                        updated.old(),
-                        expected.prev.as_ref().expect("Update previous is Some"),
-                    );
-                    assert_eq!(updated.new(), &value);
-                    drop(updated);
-                    assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
+            Op::Update(_, value) => {
+                let key = expected.lower.clone().unwrap();
+                match state.0.update(key.borrow(), value.clone()) {
+                    Ok(updated) => {
+                        assert_eq!(
+                            updated.old(),
+                            expected.prev.as_ref().expect("Update previous is Some"),
+                        );
+                        assert_eq!(updated.new(), &value);
+                        drop(updated);
+                        assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
+                    }
+                    Err(new) => {
+                        assert_eq!(new, value);
+                        assert!(state.0.get(key.borrow()).is_none());
+                    }
                 }
-                Err(new) => {
-                    assert_eq!(new, value);
-                    assert!(state.0.get(key.borrow()).is_none());
-                }
-            },
-            Transition::Insert(key, value) => {
+            }
+            Op::Insert(_, value) => {
+                let key = expected.lower.clone().unwrap();
                 match state.0.insert(K::as_insert(&key), value.clone()) {
                     Ok(new) => {
                         assert_eq!(&*new, &value);
@@ -389,22 +398,28 @@ where
                     }
                 }
             }
-            Transition::Remove(key) => {
+            Op::Remove(_) => {
+                let key = expected.lower.clone().unwrap();
                 let removed = state.0.remove(K::borrow(&key));
                 assert_eq!(removed.as_deref(), expected.prev.as_ref());
                 assert!(state.0.get(key.borrow()).is_none());
             }
-            Transition::Get(key) => {
-                assert_eq!(
-                    state.0.get(key.borrow()).as_deref(),
-                    expected.map.get(key.borrow()),
-                );
+            Op::Get(_) => {
+                let key = expected.lower.clone().unwrap();
+                assert_eq!(state.0.get(key.borrow()).as_deref(), expected.prev.as_ref());
             }
-            Transition::Range {
+            Op::Range {
                 descend,
-                lower,
-                upper,
+                lower: _,
+                upper: _,
             } => {
+                let mut lower = expected.lower.clone().unwrap();
+                let mut upper = expected.upper.clone().unwrap();
+
+                if lower > upper {
+                    core::mem::swap(&mut lower, &mut upper);
+                }
+
                 let actual = state.0.range(lower.borrow()..=upper.borrow());
                 let expected = expected.map.range::<K, _>(lower.clone()..=upper.clone());
                 let mut expected = if descend {

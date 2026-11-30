@@ -39,12 +39,13 @@ validate = []
 
 rand = ["dep:rand"]
 shuttle = []
-proptest = ["dep:proptest"]
+proptest = ["dep:indexset", "dep:proptest"]
 
 [dependencies]
 base64 = { version = "0.22.1", optional = true }
 crossbeam-epoch = { version = "0.9.18", optional = true }
 hdrhistogram = { version = "7.5.4", optional = true, default-features = false, features = ["serialization"] }
+indexset = { version = "0.18.0", optional = true }
 libc = { version = "0.2.176", optional = true }
 proptest = { version = "1.9.0", optional = true }
 ribbit = { version = "0.2.1", features = ["atomic-u128"], optional = true }

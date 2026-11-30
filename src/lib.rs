@@ -166,6 +166,9 @@ pub mod sequential;
 pub mod stat;
 #[doc(hidden)]
 pub mod sync;
+#[doc(hidden)]
+#[cfg(feature = "proptest")]
+pub mod test;
 
 #[doc(inline)]
 pub use raw::Key;
