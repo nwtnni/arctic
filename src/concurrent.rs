@@ -3,6 +3,8 @@
 mod iter;
 pub mod map;
 pub mod smr;
+#[cfg(test)]
+mod tests;
 pub mod value;
 
 pub use iter::EntryIter;
