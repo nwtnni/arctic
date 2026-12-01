@@ -103,7 +103,19 @@ macro_rules! impl_atomic {
         impl<T: Convert<$unsigned> + Debug> Debug for $outer<T> {
             #[inline]
             fn fmt(&self, fmt: &mut core::fmt::Formatter) -> core::fmt::Result {
-                self.raw.load(Ordering::Relaxed).fmt(fmt)
+                // HACK: avoid the following panic:
+                //
+                // > `ExecutionState::with` panicked because `ExecutionState` is not set.
+                // > Are you accessing a Shuttle primitive outside of a Shuttle test?
+                #[cfg(feature = "shuttle")]
+                unsafe {
+                    T::from_raw_unchecked(self.raw.raw_load()).fmt(fmt)
+                }
+
+                #[cfg(not(feature = "shuttle"))]
+                unsafe {
+                    T::from_raw_unchecked(self.raw.load(Ordering::Relaxed)).fmt(fmt)
+                }
             }
         }
 

@@ -148,11 +148,11 @@ pub(super) mod tests {
         {
             assert_ne!(key_a, key_b);
 
-            let expect_a = header.get(key_a);
-            let expect_b = header.get(key_b);
-            let len = header.len();
-
             crate::sync::check_dfs(None, move || {
+                let expect_a = header.get(key_a);
+                let expect_b = header.get(key_b);
+                let len = header.len();
+
                 let header = header.clone();
                 crate::sync::thread::scope(|scope| {
                     let index_a = scope.spawn(|| header.get_or_insert(key_a));
@@ -204,10 +204,10 @@ pub(super) mod tests {
         where
             H: crate::raw::node::header::Header,
         {
-            let expect = header.get(key);
-            let len = header.len();
-
             crate::sync::check_dfs(None, move || {
+                let expect = header.get(key);
+                let len = header.len();
+
                 let header = header.clone();
                 crate::sync::thread::scope(|scope| {
                     let get = scope.spawn(|| header.get(key));
@@ -251,16 +251,16 @@ pub(super) mod tests {
         where
             H: crate::raw::node::header::Header,
         {
-            let expect = header.get(key);
-            let len = header.len();
-            let mut expected_key_set = Set256::default();
-            let mut iter = H::KeyIter::default();
-            header.keys(None, None, &mut iter);
-            for entry in iter {
-                assert!(expected_key_set.insert_mut(entry.key));
-            }
-
             crate::sync::check_pct(1_000, 8, move || {
+                let expect = header.get(key);
+                let len = header.len();
+                let mut expected_key_set = Set256::default();
+                let mut iter = H::KeyIter::default();
+                header.keys(None, None, &mut iter);
+                for entry in iter {
+                    assert!(expected_key_set.insert_mut(entry.key));
+                }
+
                 let header = header.clone();
                 crate::sync::thread::scope(|scope| {
                     let get_or_insert = scope.spawn(|| header.get_or_insert(key));

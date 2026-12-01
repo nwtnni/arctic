@@ -17,7 +17,6 @@ use fearless_simd::SimdMask as _;
 use fearless_simd::u8x16;
 
 use crate::raw::edge;
-use crate::raw::iter::Unbound;
 use crate::raw::node;
 use crate::raw::node::Node;
 use crate::raw::node::header;
@@ -343,20 +342,9 @@ impl Header {
 
 impl Debug for Header {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let meta = self.meta.load(Ordering::Relaxed);
-        let mut iter = KeyIter47::default();
-        header::Header::keys(
-            self,
-            Unbound::<()>::default(),
-            Unbound::<()>::default(),
-            &mut iter,
-        );
-
         f.debug_struct("Header")
-            .field("len", &iter.0.tail)
-            .field("frozen", &meta.is_frozen())
-            .field("last", &meta.last())
-            .field("keys", &iter)
+            .field("indices", &format_args!("{:x?}", &self.indices))
+            .field("meta", &self.meta)
             .finish()
     }
 }
@@ -366,7 +354,7 @@ impl Debug for Header {
 // - 8: frozen bit
 // - 9..15: len
 // - 15..64: zero
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone)]
 struct Meta(u64);
 
 impl Meta {
@@ -414,6 +402,16 @@ impl Convert<u64> for Meta {
     #[inline]
     unsafe fn from_raw_unchecked(raw: u64) -> Self {
         Self(raw)
+    }
+}
+
+impl Debug for Meta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Meta")
+            .field("last", &self.last())
+            .field("frozen", &self.is_frozen())
+            .field("len", &self.len())
+            .finish()
     }
 }
 
