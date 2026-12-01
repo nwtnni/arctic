@@ -257,6 +257,16 @@ impl Clone for Set256 {
     }
 }
 
+impl FromIterator<u8> for Set256 {
+    fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
+        let mut set = Self::default();
+        for byte in iter.into_iter() {
+            set.insert_mut(byte);
+        }
+        set
+    }
+}
+
 pub(super) struct Iter256([u64; 4]);
 
 impl Iterator for Iter256 {

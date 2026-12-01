@@ -247,12 +247,11 @@ pub(super) mod tests {
             crate::sync::check_pct(1_000, 8, move || {
                 let expect = header.get(key);
                 let len = header.len();
-                let mut expected_key_set = Set256::default();
                 let mut iter = H::KeyIter::default();
                 header.keys(None, None, &mut iter);
-                for entry in iter {
-                    assert!(expected_key_set.insert_mut(entry.key));
-                }
+
+                let expected_key_set = iter.map(|entry| entry.key).collect::<Set256>();
+                assert_eq!(expected_key_set.len(), len);
 
                 let header = header.clone();
                 crate::sync::thread::scope(|scope| {
