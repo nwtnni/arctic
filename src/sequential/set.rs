@@ -74,23 +74,3 @@ where
             .insert_mut(byte)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::sequential::Set;
-
-    #[test]
-    fn smoke_insert() {
-        let mut set = Set::<u64>::default();
-        assert!(set.insert(5));
-        assert!(set.insert(0xdeadbeef));
-        assert!(!set.insert(5));
-    }
-
-    #[test]
-    fn smoke_contains() {
-        let mut set = Set::<u64>::default();
-        assert!(set.insert(0xdeadbeef));
-        assert!(set.contains(&0xdeadbeef));
-    }
-}

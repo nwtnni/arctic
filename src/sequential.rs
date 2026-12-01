@@ -3,6 +3,8 @@
 mod iter;
 pub mod map;
 pub mod set;
+#[cfg(all(test, not(feature = "shuttle")))]
+mod tests;
 pub(crate) mod value;
 
 pub use iter::EntryIter;
