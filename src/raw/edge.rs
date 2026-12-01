@@ -315,6 +315,7 @@ pub(crate) enum Child {
 #[cfg(test)]
 mod tests {
     /// Correctness properties that hold for sequential executions.
+    #[cfg_attr(not(feature = "proptest"), expect(unused))]
     pub(crate) mod sequential {
         use core::fmt::Debug;
 
@@ -323,7 +324,6 @@ mod tests {
         use crate::raw::key::Len;
 
         /// An expansion followed by a compression results in the same edge.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn expand_compress_inverse<M>(meta: M)
         where
             M: Meta<Len: Debug>,
@@ -350,7 +350,6 @@ mod tests {
         }
 
         /// An expansion (a) preserves total key bytes, and (b) preserves flags in the child edge.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn expand_correct<M>(meta: M)
         where
             M: Meta<Len: Debug>,
@@ -386,7 +385,6 @@ mod tests {
         }
 
         /// `M::eq` is reflexive.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         #[expect(clippy::eq_op)]
         pub(crate) fn eq_reflexive<M>(meta: M)
         where
@@ -396,7 +394,6 @@ mod tests {
         }
 
         /// `M::cmp` returns equal if and only if `M::eq`.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn eq_ord_consistent<M>(left: M, right: M)
         where
             M: Meta,
@@ -405,8 +402,7 @@ mod tests {
         }
 
         /// `left < right` if and only if `right > left`.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
-        pub(crate) fn ord_duality<M>(left: M, right: M)
+        pub(crate) fn ord_antisymmetric<M>(left: M, right: M)
         where
             M: Meta,
         {
@@ -414,7 +410,6 @@ mod tests {
         }
 
         /// `M::cmp` ignores freeze and value flag bits.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn ord_ignores_flags<M>(left: M, right: M)
         where
             M: Meta,
@@ -438,7 +433,6 @@ mod tests {
         }
 
         /// `Edge::new_value` creates an edge with the value bit set.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn new_value_is_value<M>(meta: M, value: u64)
         where
             M: Meta,
@@ -447,7 +441,6 @@ mod tests {
         }
 
         /// `M::into_iter` returns an iterator of `M::len` bytes.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn into_iter_len_consistent<M>(meta: M)
         where
             M: Meta,
@@ -488,7 +481,7 @@ mod tests {
 
                     #[test]
                     fn ord_duality(left: $type, right: $type) {
-                        sequential::ord_duality::<$type>(left, right)
+                        sequential::ord_antisymmetric::<$type>(left, right)
                     }
 
                     #[test]
