@@ -50,13 +50,13 @@ pub(in crate::raw) unsafe trait Header:
 #[cfg(test)]
 pub(super) mod tests {
     /// Correctness properties that hold for sequential executions.
+    #[cfg_attr(any(not(feature = "proptest"), feature = "shuttle"), expect(unused))]
     pub(crate) mod sequential {
         use crate::raw::node::KeyIndex;
         use crate::raw::node::header::Header;
         use crate::raw::set::Set256;
 
         /// A successful `get` means `get_or_insert` returns the same index
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_implies_get_or_insert<H: Header>(header: H) {
             for key in u8::MIN..=u8::MAX {
                 if let Some(index) = header.get(key) {
@@ -66,7 +66,6 @@ pub(super) mod tests {
         }
 
         /// A successful `get_or_insert` means `get` returns the same index
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_or_insert_implies_get<H: Header>(header: H) {
             for key in u8::MIN..=u8::MAX {
                 if let Some(index) = header.get_or_insert(key) {
@@ -76,7 +75,6 @@ pub(super) mod tests {
         }
 
         /// Consecutive `get_or_insert` calls return the same index
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_or_insert_idempotent<H: Header>(header: H, key: u8) {
             let index = header.get_or_insert(key);
             for _ in 0..5 {
@@ -87,7 +85,6 @@ pub(super) mod tests {
         /// Every entry returned from `keys`:
         /// 1. Is consistent with `get` and `get_or_insert`
         /// 2. Has a unique key byte and index
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn keys_get_consistent<H: Header>(header: H, lower: u8, upper: u8) {
             let mut key_set = Set256::default();
             let mut index_set = Set256::default();
@@ -106,7 +103,6 @@ pub(super) mod tests {
         }
 
         /// Freezing prevents insertion
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn freeze_no_insert<H: Header>(header: H) {
             header.freeze();
 
@@ -120,11 +116,11 @@ pub(super) mod tests {
     }
 
     /// Correctness properties that hold for concurrent executions.
+    #[cfg_attr(not(feature = "proptest"), expect(unused))]
     pub(crate) mod concurrent {
         use crate::raw::set::Set256;
 
         /// Concurrent calls to `get_or_insert` for the same key are idempotent.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_or_insert_same_idempotent<H>(header: H, key: u8)
         where
             H: crate::raw::node::header::Header,
@@ -141,7 +137,6 @@ pub(super) mod tests {
         }
 
         /// Concurrent calls to `get_or_insert` for different keys are consistent.
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_or_insert_different_consistent<H>(header: H, key_a: u8, key_b: u8)
         where
             H: crate::raw::node::header::Header,
@@ -199,7 +194,6 @@ pub(super) mod tests {
         /// If concurrent calls to `get` and `get_or_insert` conflict:
         /// - If the key was present, then it is observed by both
         /// - Otherwise, `get` linearizes before or after the `get_or_insert`
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_get_or_insert_same_consistent<H>(header: H, key: u8)
         where
             H: crate::raw::node::header::Header,
@@ -246,7 +240,6 @@ pub(super) mod tests {
         /// If a call to `get_or_insert` overlaps with `keys`:
         /// - If the key was present, then it is observed by both
         /// - Otherwise, `get_or_insert` linearizes before or after `keys`
-        #[cfg_attr(not(feature = "proptest"), expect(unused))]
         pub(crate) fn get_or_insert_keys_consistent<H>(header: H, key: u8)
         where
             H: crate::raw::node::header::Header,
@@ -305,7 +298,7 @@ pub(super) mod tests {
 
     macro_rules! impl_suite {
         ($strategy:expr) => {
-            #[cfg(feature = "proptest")]
+            #[cfg(all(feature = "proptest", not(feature = "shuttle")))]
             mod sequential {
                 #[allow(unused)]
                 use proptest::strategy::Strategy as _;
@@ -352,6 +345,7 @@ pub(super) mod tests {
 
                 proptest::proptest! {
                     #![proptest_config(proptest::test_runner::Config::with_cases(1_000))]
+
                     #[test]
                     fn get_or_insert_same_idempotent(header in $strategy, key: u8) {
                         concurrent::get_or_insert_same_idempotent(header, key)
