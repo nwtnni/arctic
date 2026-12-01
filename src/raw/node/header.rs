@@ -293,6 +293,39 @@ pub(super) mod tests {
                 })
             })
         }
+
+        /// Any number of overlapping calls to `get_or_insert` are consistent.
+        pub(crate) fn get_or_insert_many_consistent<H>(header: H, keys: Vec<u8>)
+        where
+            H: crate::raw::node::header::Header,
+        {
+            crate::sync::check_pct(1_000, 8, move || {
+                let header = &header.clone();
+
+                crate::sync::thread::scope(|scope| {
+                    let mut outcomes = [None; 256];
+                    keys.iter()
+                        .copied()
+                        .map(|key| scope.spawn(move || (key, header.get_or_insert(key))))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|handle| handle.join())
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap()
+                        .into_iter()
+                        .for_each(|(key, index)| match outcomes[key as usize] {
+                            Some(old) => assert_eq!(index, old),
+                            None => outcomes[key as usize] = Some(index),
+                        });
+
+                    let mut iter = H::KeyIter::default();
+                    header.keys(None, None, &mut iter);
+
+                    let key_set = iter.map(|entry| entry.key).collect::<Set256>();
+                    assert_eq!(key_set.len(), header.len());
+                });
+            })
+        }
     }
 
     macro_rules! impl_suite {
@@ -339,6 +372,7 @@ pub(super) mod tests {
             mod concurrent {
                 #[allow(unused)]
                 use proptest::strategy::Strategy as _;
+                use proptest::collection::vec;
 
                 use crate::raw::node::header::tests::concurrent;
 
@@ -364,6 +398,11 @@ pub(super) mod tests {
                     #[test]
                     fn get_or_insert_keys_consistent(header in $strategy, key: u8) {
                         concurrent::get_or_insert_keys_consistent(header, key)
+                    }
+
+                    #[test]
+                    fn get_or_insert_many_consistent(header in $strategy, keys in vec(u8::MIN..=u8::MAX, 2..8)) {
+                        concurrent::get_or_insert_many_consistent(header, keys)
                     }
                 }
             }
