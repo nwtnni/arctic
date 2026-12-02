@@ -128,38 +128,68 @@ unsafe impl header::Header for Header {
     }
 
     fn get_or_insert(&self, key: u8) -> Option<u8> {
+        // NOTE: HERE BE DRAGONS
+        //
+        // A logical write requires two physical atomic CASes
+        // at different memory locations: `meta` and `indices`.
+        // We'll say we're in a  _consistent_ state if and only if
+        // `indices[meta.last] == meta.len - 1`.
+        // A logical read only requires one physical atomic load
+        // at `indices`.
+        //
+        // A writer may only CAS `meta` while in a consistent state.
+        // If the state is not consistent, the writer helps reach
+        // a consistent state by CASing `indices`.
+        // Readers can ignore consistency because we have writers
+        // restore consistency after their write, before returning.
         loop {
-            if let Some(index) = self.get(key) {
-                return Some(index);
-            }
+            let old = self.meta.load(Ordering::Relaxed);
 
-            let old = self.meta_consistent();
-            let len = old.len();
+            // Must prevent load-load reordering
+            // between `meta` and `indices`.
+            crate::sync::atomic::fence(Ordering::Acquire);
 
-            // NOTE: tricky edge case here, where the above `get`
-            // call returns `None` between another thread updating
-            // the metadata and the data array being updated.
-            if key == old.last() {
-                let index = len.checked_sub(1);
-                validate!(index.is_some());
-                return index;
-            }
+            self.ensure_meta_consistent(old);
 
-            if len == CAPACITY as u8 || old.is_frozen() {
+            let len = match self.get(key) {
+                // We know either:
+                // - `key == meta.last`, and we just ensured consistency.
+                // - `key != meta.last`, and `key` was inserted before `meta.last`.
+                Some(index) => return Some(index),
+                // We know both:
+                // - `key != meta.last`, or else we'd have ensured consistency.
+                // - `key` has not yet been inserted.
+                None => old.len(),
+            };
+
+            let new = if len == CAPACITY as u8 || old.is_frozen() {
+                // `get(key)` cannot change because `meta` is now immutable.
                 return None;
-            }
-
-            let new = Meta::new(key, len as usize + 1);
+            } else {
+                // `get(key)` can only change if another thread first
+                // updates `meta`, in which case our CAS will fail.
+                Meta::new(key, len as usize + 1)
+            };
 
             match self
                 .meta
                 .compare_exchange(old, new, Ordering::Relaxed, Ordering::Relaxed)
             {
                 Ok(_) => {
+                    // Must prevent store-store reordering
+                    // between `meta` and `indices`.
+                    crate::sync::atomic::fence(Ordering::Release);
+
+                    // Restore consistency so that readers can ignore
+                    // `meta.last` and just load `indices`.
                     self.ensure_meta_consistent(new);
                     return Some(len);
                 }
-                Err(_) => continue,
+                Err(conflict) => {
+                    // Length is strictly increasing
+                    validate!(conflict.len() > len);
+                    continue;
+                }
             }
         }
     }
@@ -222,12 +252,6 @@ unsafe impl header::Header for Header {
 }
 
 impl Header {
-    fn meta_consistent(&self) -> Meta {
-        let meta = self.meta.load(Ordering::Relaxed);
-        self.ensure_meta_consistent(meta);
-        meta
-    }
-
     fn ensure_meta_consistent(&self, meta: Meta) {
         let len = meta.len();
         validate!(len <= CAPACITY as u8);
@@ -239,9 +263,12 @@ impl Header {
         let row = &self.indices[row as usize];
         let old = row.load(Ordering::Relaxed);
 
-        if (old >> col) as u8 == index {
-            stat::increment(stat::Counter::Node47Consistent);
-            return;
+        match (old >> col) as u8 {
+            old if old == index => {
+                stat::increment(stat::Counter::Node47Consistent);
+                return;
+            }
+            old => validate_eq!(old, 0x7F, "old={:#x}, new={index:#x}", old),
         }
 
         let hole = !(0xFFu128 << col);
@@ -251,7 +278,19 @@ impl Header {
             Ok(_) => {
                 stat::increment(stat::Counter::Node47CasSuccess);
             }
-            Err(_) => stat::increment(stat::Counter::Node47CasFailure),
+            Err(conflict) => {
+                stat::increment(stat::Counter::Node47CasFailure);
+
+                // `conflict` must be superset of `new`, i.e.,
+                // consistent but possibly more recent.
+                validate!(
+                    new.to_ne_bytes()
+                        .into_iter()
+                        .zip(conflict.to_ne_bytes())
+                        .all(|(new, conflict)| new == conflict || new == 0x7F),
+                    "new={new:#x?}, conflict={conflict:#x?}",
+                );
+            }
         }
     }
 
