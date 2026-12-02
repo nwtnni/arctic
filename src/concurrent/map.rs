@@ -1289,7 +1289,7 @@ where
                 cursor::Insert::Replace { .. } => (),
             }
 
-            walk = self.freeze(guard, &mut cursor).map_err(|_| initial)?;
+            walk = self.replace(guard, &mut cursor).map_err(|_| initial)?;
         }
     }
 
@@ -1346,7 +1346,7 @@ where
                 None => return Ok(UpdateRaw::Absent { new: initial }),
                 Some(update) if !update.edge.meta().is_frozen() => update,
                 Some(_) => {
-                    walk = self.freeze(guard, &mut cursor).map_err(|_| initial)?;
+                    walk = self.replace(guard, &mut cursor).map_err(|_| initial)?;
                     continue;
                 }
             };
@@ -1420,12 +1420,12 @@ where
         let mut cursor = unsafe { self.seq.raw.cursor::<P>(reader) };
         let mut walk = cursor.edge().load(Ordering::Acquire);
 
-        let (value, edge) = loop {
+        let value = loop {
             let cursor::Value { value, edge } = match unsafe { cursor.traverse_value(walk) } {
                 None => return Ok(RemoveRaw::Absent),
                 Some(update) if !update.edge.meta().is_frozen() => update,
                 Some(_) => {
-                    walk = self.freeze(guard, &mut cursor)?;
+                    walk = self.replace(guard, &mut cursor)?;
                     continue;
                 }
             };
@@ -1444,68 +1444,54 @@ where
                 Ordering::Acquire,
                 Ordering::Acquire,
             ) {
-                Ok(_) => break (value, edge),
+                Ok(_) => break value,
                 Err(conflict) => walk = conflict,
             }
         };
 
         if RECURSIVE {
-            let mut trim = edge.meta().len().into();
             let mut pop = 0;
 
-            'pop: while let Some((mut old_len, old_node)) =
-                cursor.pop().expect("Recursive remove requires path")
-            {
+            'pop: loop {
+                let Some((old_len, old_node)) =
+                    cursor.pop().expect("Recursive remove requires path")
+                else {
+                    break 'pop;
+                };
+
                 if unsafe { old_node.len::<K::Edge>() } > 1 {
                     break 'pop;
                 }
 
-                cursor.trim(K::Len::BYTE + trim);
                 pop += 1;
 
-                let mut old_edge = cursor.edge().load(Ordering::Acquire);
+                let prefix = cursor.len() + old_len.into();
+                let mut edge = cursor.edge().load(Ordering::Acquire);
 
-                'freeze: loop {
-                    let addr = cursor.edge();
+                'replace: loop {
+                    let (new_edge, node) = unsafe { cursor.replace(old_node, edge) }
+                        .expect("Recursive remove requires path");
 
-                    match unsafe { cursor.freeze(old_len, old_node, old_edge) }
-                        .expect("Recursive remove requires path")
+                    if let Some(node) = node {
+                        unsafe { guard.retire_node(cursor.len().bits(), node.into_raw()) };
+                    }
+
+                    // If `replace` (a) popped due to frozen edges,
+                    // or (b) failed due to a concurrent edge expansion,
+                    if cursor.len() + new_edge.meta().len().into() < prefix
+                        // but we can re-traverse to `prefix`,
+                        && let Some(new_edge) = cursor
+                            .traverse_node(new_edge, prefix)
+                            .expect("Recursive remove requires path")
                     {
-                        // Fall through to `traverse_node`
-                        cursor::Freeze::Traverse { edge } => {
-                            old_edge = edge;
-                        }
-                        cursor::Freeze::Success {
-                            old_node: node,
-                            new_edge,
-                        } => {
-                            if let Some(node) = node {
-                                unsafe { guard.retire_node(cursor.len().bits(), node.into_raw()) };
-                            }
-
-                            // `freeze` did not pop, so we (or someone else) replaced `old_node`
-                            if core::ptr::eq(cursor.edge(), addr) {
-                                trim = old_len.into();
-                                continue 'pop;
-                            }
-
-                            old_edge = new_edge;
-                        }
+                        // then re-try the replacement.
+                        edge = new_edge;
+                        continue 'replace;
                     }
 
-                    // Traverse down to `old_node`
-                    match cursor.traverse_node(old_edge) {
-                        Ok(edge) => {
-                            old_len = edge.meta().len();
-                            old_edge = edge;
-                            continue 'freeze;
-                        }
-                        Err(len) => {
-                            // If not found, pop to the closest parent node
-                            trim = len;
-                            continue 'pop;
-                        }
-                    }
+                    // Otherwise `old_node` must have been replaced or
+                    // removed; pop to its parent.
+                    continue 'pop;
                 }
             }
 
@@ -1515,7 +1501,7 @@ where
         Ok(RemoveRaw::Success { old: value })
     }
 
-    fn freeze<'g, 'k, P>(
+    fn replace<'g, 'k, P>(
         &'g self,
         guard: &mut S::Guard<'g>,
         cursor: &mut Cursor<K::Read<'k>, P>,
@@ -1523,34 +1509,20 @@ where
     where
         P: Path<K::Read<'k>>,
     {
-        let (old_len, old_node) = cursor.pop()?.expect("Root edge cannot be frozen");
-
-        match unsafe {
-            cursor.freeze(
-                old_len,
+        let (_, old_node) = cursor.pop()?.expect("Root edge cannot be frozen");
+        let (new_edge, old_node) = unsafe {
+            cursor.replace(
                 old_node,
                 // Need to load here since we just popped
                 cursor.edge().load(Ordering::Acquire),
             )
-        }? {
-            cursor::Freeze::Traverse { edge }
-            | cursor::Freeze::Success {
-                old_node: None,
-                new_edge: edge,
-            } => Ok(edge),
-            cursor::Freeze::Success {
-                old_node: Some(node),
-                new_edge,
-            } => {
-                unsafe { guard.retire_node(cursor.len().bits(), node.into_raw()) };
-                Ok(new_edge)
-            }
-        }
-    }
+        }?;
 
-    #[cfg(test)]
-    pub(crate) fn is_null(&self) -> bool {
-        self.seq.is_null()
+        if let Some(node) = old_node {
+            unsafe { guard.retire_node(cursor.len().bits(), node.into_raw()) };
+        }
+
+        Ok(new_edge)
     }
 }
 

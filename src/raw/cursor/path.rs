@@ -31,9 +31,6 @@ where
     type PopError: Debug;
 
     #[inline]
-    fn trim(&mut self, _len: R::Len) {}
-
-    #[inline]
     fn len(&self) -> R::Len {
         <R::Len as key::Len>::ZERO
     }
@@ -103,9 +100,10 @@ impl<R: key::Read> Default for Len<R> {
     }
 }
 
-/// HACK: cursor length information is only used (a) in scans
-/// after the initial `traverse_prefix`, and (b) in point operations
-/// when retiring with hazard keys (to determine the prefix when retiring a node).
+/// HACK: cursor length information is used in:
+/// - Scans after the initial `traverse_prefix`
+/// - Point operations when retiring with hazard keys (to determine the prefix when retiring a node)
+/// - Recursive removal
 ///
 /// Conservatively assume that if the `smr-hazard` feature is enabled,
 /// then hazard keys are being used. If not, it's still safe to track
@@ -115,9 +113,8 @@ pub(crate) type Point<R> = Len<R>;
 #[cfg(not(feature = "smr-hazard"))]
 pub(crate) type Point<R> = Discard<R>;
 
-/// Retain full path (and length, if hazard keys are enabled).
+/// Retain full path and length.
 pub(crate) struct Full<R: key::Read> {
-    #[cfg(feature = "smr-hazard")]
     len: R::Len,
     path: Vec<Segment<R>>,
 }
@@ -129,20 +126,9 @@ where
     type PopError = Infallible;
 
     #[inline]
-    fn trim(&mut self, len: R::Len) {
-        self.path.iter_mut().for_each(|segment| {
-            validate!(segment.reader.len() >= len);
-            segment.reader = segment.reader.prefix(segment.reader.len() - len)
-        })
-    }
-
-    #[inline]
     fn push(&mut self, segment: Segment<R>) -> R {
         let delta = <R::Len as key::Len>::BYTE + segment.len.into();
-        #[cfg(feature = "smr-hazard")]
-        {
-            self.len += delta;
-        }
+        self.len += delta;
         self.path.push_mut(segment).reader.suffix(delta)
     }
 
@@ -152,15 +138,10 @@ where
             return Ok(None);
         };
 
-        #[cfg(feature = "smr-hazard")]
-        {
-            self.len -= <R::Len as key::Len>::BYTE + segment.len.into();
-        }
-
+        self.len -= <R::Len as key::Len>::BYTE + segment.len.into();
         Ok(Some(segment))
     }
 
-    #[cfg(feature = "smr-hazard")]
     #[inline]
     fn len(&self) -> <R as key::Read>::Len {
         self.len
@@ -170,7 +151,6 @@ where
 impl<R: key::Read> Default for Full<R> {
     fn default() -> Self {
         Self {
-            #[cfg(feature = "smr-hazard")]
             len: <R::Len as key::Len>::ZERO,
             path: Vec::new(),
         }

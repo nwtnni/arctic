@@ -56,13 +56,6 @@ impl<K: Key> Map<K> {
     fn root(&self) -> &Atomic128<Edge<K::Edge>> {
         &self.0
     }
-
-    #[cfg(test)]
-    pub(crate) fn is_null(&self) -> bool {
-        self.0
-            .load(crate::sync::atomic::Ordering::Relaxed)
-            .is_null()
-    }
 }
 
 impl<K> Default for Map<K>

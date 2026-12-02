@@ -3,10 +3,10 @@ use std::collections::HashMap;
 
 use crate::ConcurrentMap;
 use crate::Key;
+use crate::Order;
 
 // When each key is upserted and removed by all threads,
-// each upsert is observed exactly once and the resulting
-// map is null.
+// each upsert is observed exactly once and the final map is empty.
 fn upsert_remove<K>(thread_count: usize, keys: Vec<K>)
 where
     K: Key + Send + Sync + 'static + Hash + Eq,
@@ -68,7 +68,7 @@ where
             }
 
             assert_eq!(global.values().flatten().sum::<u8>(), 0);
-            assert!(map.is_null());
+            assert_eq!(map.all().values(Order::Ascend).count(), 0);
         });
     });
 }
@@ -91,4 +91,10 @@ macro_rules! impl_suite {
     };
 }
 
+impl_suite!(u16, u16);
 impl_suite!(u64, u64);
+impl_suite!(u128, u128);
+impl_suite!(
+    boxed_str_non_null,
+    crate::key::BoxedStr<crate::key::NonNull>
+);

@@ -529,11 +529,6 @@ where
             }),
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn is_null(&self) -> bool {
-        self.raw.is_null()
-    }
 }
 
 impl<'k, K, V> FromIterator<(K::Insert<'k>, V)> for Map<K, V>

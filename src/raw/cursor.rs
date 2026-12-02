@@ -56,27 +56,6 @@ pub(crate) struct Value<M: edge::Meta> {
     pub(crate) edge: Edge<M>,
 }
 
-/// Outcome of [`Cursor::freeze`].
-pub(crate) enum Freeze<M: edge::Meta> {
-    /// A freeze is successful when a node is fully frozen
-    /// and then replaced.
-    Success {
-        /// If this is `Some(old_node)`, we replaced the frozen node
-        /// ourselves, and the caller must retire `old_node`.
-        ///
-        /// Otherwise, this is `None`; another thread replaced the node
-        /// and is responsible for retirement.
-        old_node: Option<node::Ptr>,
-
-        /// The latest edge after replacement.
-        new_edge: Edge<M>,
-    },
-
-    /// Detected a concurrent edge expansion, so caller
-    /// must re-traverse to frozen node.
-    Traverse { edge: Edge<M> },
-}
-
 impl<'g, R, P> Cursor<'g, R, P>
 where
     R: key::Read,
@@ -178,37 +157,43 @@ where
         }
     }
 
-    /// Traverse to the node associated with the key.
+    /// Traverse to the node associated with a prefix of the key.
     ///
-    /// Returns the parent edge if successful,
-    /// or else returns the remaining key length.
+    /// Returns the parent edge if successful.
     pub(crate) fn traverse_node(
         &mut self,
         mut edge: Edge<R::Edge>,
-    ) -> Result<Edge<R::Edge>, R::Len> {
+        prefix: R::Len,
+    ) -> Result<Option<Edge<R::Edge>>, P::PopError> {
         loop {
-            let Some(len) = self.reader.match_exact(edge.meta()) else {
-                return Err(self.reader.len());
+            // Convert from absolute prefix length to reader-relative:
+            // key                  |-----------------|
+            // prefix               |-------------|
+            // self.len()           |----------|
+            // self.reader                     |------|
+            // prefix - self.len()             |--|
+            let reader = self.reader.prefix(prefix - self.len());
+
+            let Some(len) = reader.match_exact(edge.meta()) else {
+                return Ok(None);
             };
 
-            match edge.child() {
-                None => return Err(self.reader.len()),
-                Some(edge::Child::Value(_)) => unreachable!("Prefix condition"),
-                Some(edge::Child::Node(node)) => {
-                    let Some(byte) = self.reader.get_byte(len) else {
-                        // Found target node
-                        return Ok(edge);
-                    };
+            let Some(edge::Child::Node(node)) = edge.child() else {
+                return Ok(None);
+            };
 
-                    let Some(next) = (unsafe { node.get(byte) }) else {
-                        return Err(self.reader.len());
-                    };
+            let Some(byte) = reader.get_byte(len) else {
+                // Found target node
+                return Ok(Some(edge));
+            };
 
-                    self.push(len, node, next);
-                    edge = self.edge().load(Ordering::Acquire);
-                    continue;
-                }
-            }
+            let Some(next) = (unsafe { node.get(byte) }) else {
+                return Ok(None);
+            };
+
+            self.push(len, node, next);
+            edge = self.edge().load(Ordering::Acquire);
+            continue;
         }
     }
 
@@ -294,51 +279,17 @@ where
     /// Freeze and replace the closest node along the traversal path
     /// such that (a) the parent edge of this node is unfrozen, and
     /// (b) every subsequent edge along the traversal path is frozen.
-    ///
-    /// # Example
-    ///
-    /// ```text
-    ///              root   self.edge
-    ///                 |   |
-    ///                 v   v
-    ///               +---+---+---+
-    ///               | a | b | c |
-    ///               +---+---+---+
-    ///                 |   |   |
-    ///                 v  a|   v
-    ///                 1  b|   2
-    /// old_len = 2         |
-    ///                     v
-    ///                   +---+---+---+
-    /// old_node -------> | d |   |   |
-    ///                   +---+---+---+
-    ///                     |
-    ///                     v
-    ///                   +---+---+---+
-    ///                   | e |   |   |
-    ///                   +---+---+---+
-    ///                     |
-    ///                     v
-    ///                     3
-    /// ```
-    ///
-    /// # Safety
-    ///
-    /// Caller must guarantee `old_len` and `old_node` are consistent
-    /// with the cursor: if `old_node` has prefix `p + e` for some `e`,
-    /// where `len(e) == old_len`, then `self.edge` must currently have
-    /// prefix `p`.
     #[cold]
-    pub(crate) unsafe fn freeze(
+    #[expect(clippy::type_complexity)]
+    pub(crate) unsafe fn replace(
         &mut self,
-        mut old_len: <R::Edge as edge::Meta>::Len,
         mut old_node: node::Ptr,
-        mut old_edge: Edge<R::Edge>,
-    ) -> Result<Freeze<R::Edge>, P::PopError> {
+        mut edge: Edge<R::Edge>,
+    ) -> Result<(Edge<R::Edge>, Option<node::Ptr>), P::PopError> {
         let mut pop = 1;
 
-        let old_node = loop {
-            // If `old_edge` is already frozen, we won't be able to CAS it after
+        let (new_edge, old_node) = loop {
+            // If `edge` is already frozen, we won't be able to CAS it after
             // replacing `old_node`. Continue popping until we reach the
             // closest unfrozen edge.
             //
@@ -354,7 +305,7 @@ where
             //               +---+---+---+
             // self.edge --> | F | F | F |
             //               +---+---+---+
-            //        old_edge |
+            //            edge |
             //                 v
             //               +---+---+---+
             // old_node ---> | F | F | F |
@@ -363,136 +314,32 @@ where
             //                 v
             //                 1
             // ```
-            while old_edge.meta().is_frozen() {
-                (old_len, old_node) = self.pop()?.expect("Root edge cannot be frozen");
-                old_edge = self.edge().load(Ordering::Acquire);
+            while edge.meta().is_frozen() {
+                (_, old_node) = self.pop()?.expect("Root edge cannot be frozen");
+                edge = self.edge().load(Ordering::Acquire);
                 pop += 1;
             }
 
-            match old_edge.child() {
+            match edge.child() {
                 // Node hasn't changed since we traversed
-                Some(edge::Child::Node(node)) if node == old_node => {
-                    validate_eq!(old_len, old_edge.meta().len());
-                }
+                Some(edge::Child::Node(node)) if node == old_node => (),
 
-                Some(edge::Child::Node(_)) => match old_edge.meta().len().cmp(&old_len) {
-                    // A concurrent edge expansion must have happened.
-                    // Caller must re-traverse through expanded node.
-                    //
-                    // ```text
-                    //              root   self.edge
-                    //                 |   |
-                    //                 v   v
-                    //               +---+---+---+
-                    //               | a | b | c |
-                    //               +---+---+---+
-                    //                 |   |   |
-                    // new_len = 1     v  a|   v
-                    //                 1   |   2
-                    //                     |
-                    //                     |
-                    //                   +---+---+---+
-                    // new_node -------> | b |   |   |
-                    //                   +---+---+---+
-                    //                     |
-                    //                     v
-                    // old_len = 2       +---+---+---+
-                    // old_node -------> | d |   |   |
-                    //                   +---+---+---+
-                    //                     |
-                    //                     v
-                    //                   +---+---+---+
-                    //                   | e |   |   |
-                    //                   +---+---+---+
-                    //                     |
-                    //                     v
-                    //                     3
-                    // ```
-                    core::cmp::Ordering::Less => break Freeze::Traverse {
-                        edge: old_edge
-                    },
-
-                    // Node must have been replaced...
-                    //
-                    // ```text
-                    //              root   self.edge
-                    //                 |   |
-                    //                 v   v
-                    //               +---+---+---+
-                    //               | a | b | c |
-                    //               +---+---+---+
-                    //                 |   |   |
-                    //                 v  a|   v
-                    //                 1  b|   2
-                    //                     |
-                    //                     v
-                    // new_len = 2       +---+---+-----+---+
-                    // new_node -------> | d |   | ... |   |
-                    //                   +---+---+-----+---+
-                    //                     |
-                    //                     v
-                    //                   +---+---+---+
-                    //                   | e |   |   |
-                    //                   +---+---+---+
-                    //                     |
-                    //                     v
-                    //                     3
-                    // ```
-                    core::cmp::Ordering::Equal
-
-                    // or removed via edge compression.
-                    //
-                    // ```text
-                    //              root   self.edge
-                    //                 |   |
-                    //                 v   v
-                    //               +---+---+---+
-                    //               | a | b | c |
-                    //               +---+---+---+
-                    //                 |   |   |
-                    //                 v  a|   v
-                    // new_len = 3     1  b|   2
-                    //                    d|
-                    //                     v
-                    //                   +---+---+---+
-                    // new_node -------> | e |   |   |
-                    //                   +---+---+---+
-                    //                     |
-                    //                     v
-                    //                     3
-                    // ```
-                    | core::cmp::Ordering::Greater => break Freeze::Success {
-                        old_node: None,
-                        new_edge: old_edge
-                    },
-                },
-
-                // Node must have been removed.
-                None | Some(edge::Child::Value(_)) => {
-                    break Freeze::Success {
-                        old_node: None,
-                        new_edge: old_edge,
-                    };
-                }
-            };
+                // Node has changed because either:
+                // 1. Edge expansion pushed `old_node` down
+                // 2. `old_node` was replaced
+                _ => break (edge, None),
+            }
 
             let (smo, new_edge) = unsafe {
                 old_node.freeze::<R::Edge>();
-                old_node.replace(old_edge.meta())
+                old_node.replace(edge.meta())
             };
 
-            match self.edge().compare_exchange(
-                old_edge,
-                new_edge,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    break Freeze::Success {
-                        old_node: Some(old_node),
-                        new_edge,
-                    };
-                }
+            match self
+                .edge()
+                .compare_exchange(edge, new_edge, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break (new_edge, Some(old_node)),
                 Err(conflict) => {
                     if smo.is_allocate() {
                         let new_node = new_edge.as_node().expect("Allocating SMO creates node");
@@ -501,13 +348,14 @@ where
                         // so it is safe to deallocate without SMR.
                         unsafe { new_node.deallocate() };
                     }
-                    old_edge = conflict;
+                    edge = conflict;
+                    continue;
                 }
-            };
+            }
         };
 
         stat::record(stat::Record::FreezePop, pop);
-        Ok(old_node)
+        Ok((new_edge, old_node))
     }
 
     #[inline]
@@ -537,12 +385,5 @@ where
         self.reader = segment.reader;
         self.edge = segment.edge;
         Ok(Some((segment.len, segment.node)))
-    }
-
-    #[inline]
-    pub(crate) fn trim(&mut self, len: R::Len) {
-        self.path.trim(len);
-        validate!(self.reader.len() >= len);
-        self.reader = self.reader.prefix(self.reader.len() - len);
     }
 }
