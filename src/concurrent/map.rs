@@ -1547,6 +1547,22 @@ where
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_null(&self) -> bool {
+        self.seq.is_null()
+    }
+}
+
+impl<'k, K, V, S> FromIterator<(K::Insert<'k>, V)> for Map<K, V, S>
+where
+    K: Key,
+    V: Value,
+    S: Default,
+{
+    fn from_iter<T: IntoIterator<Item = (K::Insert<'k>, V)>>(iter: T) -> Self {
+        Self::from(sequential::Map::<K, V>::from_iter(iter))
+    }
 }
 
 impl<K, V, S> From<sequential::Map<K, V>> for Map<K, V, S>
