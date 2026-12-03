@@ -150,6 +150,20 @@ impl<T> DerefMut for Arc<T> {
     }
 }
 
+#[cfg(feature = "proptest")]
+impl<T> proptest::arbitrary::Arbitrary for Arc<T>
+where
+    T: proptest::arbitrary::Arbitrary + 'static,
+{
+    type Parameters = T::Parameters;
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with(args: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+        T::arbitrary_with(args).prop_map(Self::new).boxed()
+    }
+}
+
 macro_rules! impl_integer {
     ($($ty:ty),*) => {
         $(

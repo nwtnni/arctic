@@ -127,3 +127,62 @@ where
         .boxed()
     }
 }
+
+pub struct DebugAllocator;
+
+unsafe impl GlobalAlloc for DebugAllocator {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        LIVE.set(LIVE.get().update(layout, 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        LIVE.set(LIVE.get().update(layout, -1));
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+impl DebugAllocator {
+    pub fn snapshot() -> Live {
+        LIVE.get()
+    }
+}
+
+thread_local! {
+    static LIVE: Cell<Live> = const {
+        Cell::new(Live {
+            node_1: 0,
+            node_3: 0,
+            node_15: 0,
+            node_47: 0,
+            node_256: 0,
+            other: 0,
+        })
+    };
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    node_1: i64,
+    node_3: i64,
+    node_15: i64,
+    node_47: i64,
+    node_256: i64,
+    other: i64,
+}
+
+impl Live {
+    fn update(mut self, layout: Layout, delta: i64) -> Self {
+        let counter = match (layout.size(), layout.align()) {
+            (16, 16) => &mut self.node_1,
+            (64, 64) => &mut self.node_3,
+            (256, 256) => &mut self.node_15,
+            (1024, 1024) => &mut self.node_47,
+            (4096, 4096) => &mut self.node_256,
+            _ => &mut self.other,
+        };
+
+        *counter += delta;
+        self
+    }
+}
