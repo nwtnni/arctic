@@ -110,11 +110,8 @@ impl<T: Sized> Value for Arc<T> {
 
     #[inline]
     unsafe fn borrow_from_raw_unchecked(raw: &u64) -> &Self::Borrowed {
-        let borrow = unsafe {
-            core::ptr::with_exposed_provenance::<T>((*raw) as usize)
-                .cast::<ArcRef<T>>()
-                .as_ref()
-        };
+        let arc = unsafe { core::mem::transmute::<&u64, &Arc<T>>(raw) };
+        let borrow = unsafe { crate::sync::Arc::as_ptr(arc).cast::<ArcRef<T>>().as_ref() };
         if_validate!(borrow.unwrap(), unsafe { borrow.unwrap_unchecked() })
     }
 }

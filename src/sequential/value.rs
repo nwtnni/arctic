@@ -66,14 +66,16 @@ unsafe impl<T: Sized> Value for Arc<T> {
             assert!(core::mem::align_of::<Self>() == core::mem::align_of::<u64>());
         }
 
-        crate::sync::Arc::into_raw(self.0).expose_provenance() as u64
+        unsafe { core::mem::transmute::<Arc<T>, *const u8>(self) }.expose_provenance() as u64
     }
 
     #[inline]
     unsafe fn from_raw_unchecked(raw: u64) -> Self {
-        Self(unsafe {
-            crate::sync::Arc::from_raw(core::ptr::with_exposed_provenance(raw as usize))
-        })
+        unsafe {
+            core::mem::transmute::<*const u8, Arc<T>>(core::ptr::with_exposed_provenance(
+                raw as usize,
+            ))
+        }
     }
 }
 
@@ -86,12 +88,16 @@ unsafe impl<T: Sized> Value for Rc<T> {
             assert!(core::mem::align_of::<Self>() == core::mem::align_of::<u64>());
         }
 
-        Rc::into_raw(self).expose_provenance() as u64
+        unsafe { core::mem::transmute::<Rc<T>, *const u8>(self) }.expose_provenance() as u64
     }
 
     #[inline]
     unsafe fn from_raw_unchecked(raw: u64) -> Self {
-        unsafe { Rc::from_raw(core::ptr::with_exposed_provenance(raw as usize)) }
+        unsafe {
+            core::mem::transmute::<*const u8, Rc<T>>(core::ptr::with_exposed_provenance(
+                raw as usize,
+            ))
+        }
     }
 }
 
