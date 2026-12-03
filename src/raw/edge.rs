@@ -480,7 +480,7 @@ mod tests {
                     }
 
                     #[test]
-                    fn ord_duality(left: $type, right: $type) {
+                    fn ord_antisymmetric(left: $type, right: $type) {
                         sequential::ord_antisymmetric::<$type>(left, right)
                     }
 
