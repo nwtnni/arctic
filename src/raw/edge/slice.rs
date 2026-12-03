@@ -334,8 +334,3 @@ impl<T: Terminate> proptest::arbitrary::Arbitrary for Slice<T> {
             .boxed()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    crate::raw::edge::tests::impl_suite!(crate::raw::edge::Slice<bool>);
-}

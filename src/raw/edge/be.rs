@@ -221,8 +221,3 @@ impl<const CAPACITY: u8> proptest::arbitrary::Arbitrary for Be<CAPACITY> {
             .boxed()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    crate::raw::edge::tests::impl_suite!(crate::raw::edge::Be::<56>);
-}

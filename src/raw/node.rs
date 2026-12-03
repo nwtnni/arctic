@@ -25,6 +25,8 @@ mod node_256;
 mod node_3;
 mod node_47;
 mod simd;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use iter::EntryIter;
 pub(crate) use iter::KeyIndex;

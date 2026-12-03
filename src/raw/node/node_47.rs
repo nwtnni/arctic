@@ -467,10 +467,3 @@ impl proptest::arbitrary::Arbitrary for Header {
             .boxed()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    crate::raw::node::header::tests::impl_suite!(proptest::prelude::any_with::<
-        crate::raw::node::node_47::Header,
-    >((1, 47)));
-}

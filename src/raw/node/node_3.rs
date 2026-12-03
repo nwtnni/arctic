@@ -295,14 +295,3 @@ impl proptest::arbitrary::Arbitrary for Header {
             .boxed()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    crate::raw::node::header::tests::impl_suite!(
-        proptest::arbitrary::any_with::<crate::raw::node::node_3::Header>((
-            0,
-            crate::raw::node::node_3::CAPACITY as u8,
-        ))
-        .prop_map(crate::sync::Atomic64::new)
-    );
-}

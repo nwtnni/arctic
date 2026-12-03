@@ -221,8 +221,3 @@ impl proptest::arbitrary::Arbitrary for Le {
             .boxed()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    crate::raw::edge::tests::impl_suite!(crate::raw::edge::Le);
-}
