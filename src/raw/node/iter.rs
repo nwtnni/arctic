@@ -554,7 +554,7 @@ pub(crate) struct KeyIter1 {
 impl KeyIter1 {
     const DUMMY: Self = Self {
         key: 0,
-        done: true,
+        done: false,
         _pad: [0u8; 5],
         _type: Type1::Type,
     };
