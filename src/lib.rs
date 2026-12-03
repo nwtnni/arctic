@@ -119,11 +119,10 @@
 //! - `opt-no-*` disable optimizations for ablation measurements.
 //! - `opt-membarrier` enables [`membarrier`](https://man7.org/linux/man-pages/man2/membarrier.2.html)
 //!   for hazard key and seize SMR backends.
-//! - `rand` enables integration with [rand](https://docs.rs/rand/latest/rand/)
-//! - `shuttle` enables integration with the [shuttle](https://docs.rs/shuttle/latest/shuttle/)
-//!   concurrency testing runtime.
 //! - `proptest` enables integration with the [proptest](https://docs.rs/proptest/latest/proptest/)
 //!   property testing framework.
+//! - `shuttle` enables integration with the [shuttle](https://docs.rs/shuttle/latest/shuttle/)
+//!   concurrency testing runtime.
 
 macro_rules! const_assert_size_align {
     ($ty:ty, $size:expr, $align:expr) => {
