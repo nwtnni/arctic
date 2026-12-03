@@ -6,21 +6,21 @@ use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 
 cfg_select! {
-    feature = "shuttle" => {
-        pub use shuttle::sync::atomic;
-        pub use shuttle::thread;
-        pub use shuttle::sync::Arc;
+    all(feature = "shuttle", test, not(doctest)) => {
+        pub(crate) use shuttle::sync::atomic;
+        pub(crate) use shuttle::thread;
+        pub(crate) use shuttle::sync::Arc;
     }
     _ => {
-        pub use std::sync::Arc;
-        pub use std::thread;
+        pub(crate) use std::sync::Arc;
+        #[cfg_attr(not(test), expect(unused))]
+        pub(crate) use std::thread;
         pub mod atomic {
-            pub use core::sync::atomic::AtomicU16;
-            pub use core::sync::atomic::AtomicU64;
-            pub use core::sync::atomic::compiler_fence;
-            pub use core::sync::atomic::fence;
-            pub use core::sync::atomic::Ordering;
-            pub use portable_atomic::AtomicU128;
+            pub(crate) use core::sync::atomic::AtomicU64;
+            pub(crate) use core::sync::atomic::compiler_fence;
+            pub(crate) use core::sync::atomic::fence;
+            pub(crate) use core::sync::atomic::Ordering;
+            pub(crate) use portable_atomic::AtomicU128;
         }
     }
 }
@@ -107,15 +107,12 @@ macro_rules! impl_atomic {
                 //
                 // > `ExecutionState::with` panicked because `ExecutionState` is not set.
                 // > Are you accessing a Shuttle primitive outside of a Shuttle test?
-                #[cfg(feature = "shuttle")]
-                unsafe {
-                    T::from_raw_unchecked(self.raw.raw_load()).fmt(fmt)
-                }
+                let raw = cfg_select! {
+                    all(feature = "shuttle", test, not(doctest)) => unsafe { self.raw.raw_load() },
+                    _ => self.raw.load(Ordering::Relaxed),
+                };
 
-                #[cfg(not(feature = "shuttle"))]
-                unsafe {
-                    T::from_raw_unchecked(self.raw.load(Ordering::Relaxed)).fmt(fmt)
-                }
+                unsafe { T::from_raw_unchecked(raw) }.fmt(fmt)
             }
         }
 
@@ -136,8 +133,8 @@ macro_rules! impl_atomic {
 impl_atomic!(u64, AtomicU64, Atomic64);
 impl_atomic!(u128, AtomicU128, Atomic128);
 
-#[doc(hidden)]
-pub fn check_dfs<F>(_count: Option<usize>, run: F)
+#[cfg(test)]
+pub(crate) fn check_dfs<F>(_count: Option<usize>, run: F)
 where
     F: Fn() + Send + Sync + 'static,
 {
@@ -149,8 +146,8 @@ where
     }
 }
 
-#[doc(hidden)]
-pub fn check_pct<F>(_count: usize, _depth: usize, run: F)
+#[cfg(test)]
+pub(crate) fn check_pct<F>(_count: usize, _depth: usize, run: F)
 where
     F: Fn() + Send + Sync + 'static,
 {

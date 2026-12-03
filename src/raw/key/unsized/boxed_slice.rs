@@ -7,15 +7,10 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 use std::ffi::CString;
 
-#[cfg(feature = "proptest")]
-use proptest::prelude::Strategy;
-
 use crate::Key;
 use crate::raw::edge;
 use crate::raw::edge::Meta as _;
 use crate::raw::key;
-#[cfg(feature = "proptest")]
-use crate::raw::key::Invariant;
 use crate::raw::key::Len as _;
 use crate::raw::key::Read as _;
 use crate::raw::key::Terminated;
@@ -137,7 +132,7 @@ impl From<CString> for BoxedSlice<Terminated<0>, [u8]> {
 #[cfg(feature = "proptest")]
 impl<I, R> proptest::arbitrary::Arbitrary for BoxedSlice<I, R>
 where
-    I: Invariant,
+    I: crate::raw::key::Invariant,
     R: ?Sized + r#unsized::slice::Raw + core::fmt::Debug,
     Box<R>: proptest::arbitrary::Arbitrary,
 {
@@ -145,6 +140,8 @@ where
     type Strategy = proptest::strategy::BoxedStrategy<Self>;
 
     fn arbitrary_with(args: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+
         <Box<R>>::arbitrary_with(args)
             .prop_filter_map("Invariant violated", |boxed_slice| {
                 Self::new(boxed_slice).ok()
@@ -153,7 +150,7 @@ where
     }
 }
 
-#[cfg(feature = "rand")]
+#[cfg(feature = "proptest")]
 impl rand::distr::Distribution<BoxedSlice<r#unsized::NonNull, str>>
     for rand::distr::StandardUniform
 {

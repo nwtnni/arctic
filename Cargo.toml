@@ -37,16 +37,14 @@ smr-seize = ["dep:seize"]
 
 validate = []
 
-rand = ["dep:rand"]
-shuttle = ["dep:shuttle"]
-proptest = ["dep:indexset", "dep:proptest"]
+shuttle = ["dep:shuttle", "proptest"]
+proptest = ["dep:proptest", "dep:rand", "validate"]
 
 [dependencies]
 base64 = { version = "0.22.1", optional = true }
 crossbeam-epoch = { version = "0.9.18", optional = true }
 fearless_simd = "0.6.0"
 hdrhistogram = { version = "7.5.4", optional = true, default-features = false, features = ["serialization"] }
-indexset = { version = "0.18.0", optional = true }
 libc = { version = "0.2.176", optional = true }
 portable-atomic = "1.15.0"
 proptest = { version = "1.9.0", optional = true }
@@ -58,6 +56,7 @@ shuttle = { version = "0.9.10", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false }
+indexset = "0.18.0"
 mimalloc = "0.1.50"
 proptest-state-machine = "0.6.0"
 

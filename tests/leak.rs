@@ -1,4 +1,4 @@
-#![cfg(all(feature = "proptest", not(feature = "shuttle")))]
+#![cfg(feature = "proptest")]
 
 use arctic::Key;
 use arctic::SequentialMap;

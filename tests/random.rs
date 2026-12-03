@@ -1,4 +1,4 @@
-#![cfg(all(feature = "rand", not(feature = "shuttle")))]
+#![cfg(feature = "proptest")]
 
 use core::borrow::Borrow as _;
 use core::time::Duration;
@@ -106,7 +106,7 @@ mod arced {
         }
 
         fn value(&self, index: usize) -> Self::Value {
-            arctic::sync::Arc::new(Entry::new(index)).into()
+            arctic::concurrent::value::Arc::new(Entry::new(index))
         }
 
         fn validate(

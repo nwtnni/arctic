@@ -164,8 +164,7 @@ pub(crate) mod raw;
 pub mod sequential;
 #[doc(hidden)]
 pub mod stat;
-#[doc(hidden)]
-pub mod sync;
+pub(crate) mod sync;
 #[doc(hidden)]
 #[cfg(feature = "proptest")]
 pub mod test;
