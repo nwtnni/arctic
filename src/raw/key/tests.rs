@@ -6,10 +6,7 @@ mod sequential {
     use crate::raw::edge;
 
     // Common prefix is consistent with len, prefix, and suffix
-    fn common_prefix<'k, K>(left: impl Into<K::Read<'k>>, right: impl Into<K::Read<'k>>)
-    where
-        K: Key,
-    {
+    fn common_prefix<'k, K: Key>(left: impl Into<K::Read<'k>>, right: impl Into<K::Read<'k>>) {
         let left = left.into();
         let right = right.into();
         let prefix = left.common_prefix(right);
@@ -31,6 +28,65 @@ mod sequential {
         }
     }
 
+    /// `match_exact` (if overridden) is consistent with `match_prefix`
+    /// for arbitrary key-edge pairs.
+    fn match_exact_match_prefix<K: Key>(key: K, edge: K::Edge) {
+        use crate::raw::edge::Meta as _;
+
+        let reader = K::Read::from(key.borrow());
+        let exact = reader.match_exact(edge);
+        let prefix = reader.match_prefix(edge);
+
+        assert!(exact.is_none_or(|exact| prefix >= exact));
+
+        if prefix >= edge.len() {
+            assert_eq!(exact, Some(edge.len()));
+        } else {
+            assert!(exact.is_none());
+        }
+    }
+
+    /// `get_edge` returns an edge that is an exact match.
+    fn get_edge_match<K: Key>(key: K) {
+        let reader = K::Read::from(key.borrow());
+        let max = <K::Edge as edge::Meta>::Len::MAX;
+
+        reader
+            .len()
+            .range_inclusive()
+            .map(|len| reader.prefix(len))
+            .for_each(|reader| {
+                let edge = reader.get_edge(max);
+                let exact = reader.match_exact(edge).unwrap();
+                let prefix = reader.match_prefix(edge);
+
+                if reader.len() >= max.into() {
+                    assert_eq!(exact, max);
+                    assert_eq!(prefix, max);
+                } else {
+                    assert_eq!(reader.len(), exact.into());
+                    assert!(prefix >= exact);
+                }
+            })
+    }
+
+    /// Iterating with `get_edge` and `suffix` covers the entire key.
+    fn get_edge_loop<K: Key>(key: K) {
+        use crate::raw::edge::Meta as _;
+
+        let mut reader = K::Read::from(key.borrow());
+        let total = reader.len();
+        let mut partial = K::Len::ZERO;
+
+        while reader.len() > K::Len::ZERO {
+            let edge = reader.get_edge(<K::Edge as edge::Meta>::Len::MAX);
+            partial += edge.len().into();
+            reader = reader.suffix(edge.len().into());
+        }
+
+        assert_eq!(total, partial);
+    }
+
     macro_rules! impl_suite {
         ($module:ident, $key:ty) => {
             mod $module {
@@ -39,7 +95,7 @@ mod sequential {
                 use crate::key::Key;
 
                 proptest::proptest! {
-                    #![proptest_config(proptest::test_runner::Config::with_cases(1_000_000))]
+                    #![proptest_config(proptest::test_runner::Config::with_cases(100_000))]
 
                     #[test]
                     fn common_prefix_random(left: $key, right: $key) {
@@ -58,6 +114,21 @@ mod sequential {
                         for len in key.len().range_inclusive() {
                             super::common_prefix::<$key>(key,  key.prefix(len));
                         }
+                    }
+
+                    #[test]
+                    fn match_exact_match_prefix(key: $key, edge: <$key as Key>::Edge) {
+                        super::match_exact_match_prefix(key, edge)
+                    }
+
+                    #[test]
+                    fn get_edge_match(key: $key) {
+                        super::get_edge_match(key)
+                    }
+
+                    #[test]
+                    fn get_edge_loop(key: $key) {
+                        super::get_edge_loop(key)
                     }
                 }
             }

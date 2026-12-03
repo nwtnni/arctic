@@ -161,6 +161,8 @@ pub(crate) trait Read: Copy + fmt::Debug + Default + Eq {
         (len_match >= len_edge).then_some(len_edge)
     }
 
+    /// Returns the approximate common prefix length between this reader and `meta`.
+    /// Implementors are allowed to overestimate, but not underestimate.
     fn match_prefix(&self, meta: Self::Edge) -> <Self::Edge as edge::Meta>::Len;
 
     fn prefix(self, end: Self::Len) -> Self;
