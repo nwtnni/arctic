@@ -1,4 +1,4 @@
-#![cfg(feature = "rand")]
+#![cfg(all(feature = "rand", not(feature = "shuttle")))]
 
 use core::borrow::Borrow as _;
 use core::time::Duration;

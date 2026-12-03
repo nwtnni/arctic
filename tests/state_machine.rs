@@ -1,4 +1,4 @@
-#![cfg(feature = "proptest")]
+#![cfg(all(feature = "proptest", not(feature = "shuttle")))]
 
 use core::borrow::Borrow as _;
 use core::convert::Infallible;

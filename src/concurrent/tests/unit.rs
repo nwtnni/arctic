@@ -297,6 +297,13 @@ fn key_slice_long_prefix() {
     }
 }
 
+#[test]
+fn insert_duplicate_82007770fb876db856313cebf12be21b9182f16a() {
+    let map = ConcurrentMap::<u64, u64>::default();
+    map.insert(0u64, 0u64).unwrap();
+    map.insert(0u64, 1u64).unwrap_err();
+}
+
 fn insert_all<I, K>(iter: I) -> ConcurrentMap<K, u64>
 where
     I: IntoIterator<Item = K>,
