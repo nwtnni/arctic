@@ -242,7 +242,7 @@ impl<'k, const N: usize, T: Terminate> From<&'k [u8; N]> for Reader<'k, T> {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug)]
 pub struct Reader<'k, T> {
     // Not using slices in order to preserve the
     // pointer provenance of the original slice for
@@ -275,7 +275,9 @@ impl<'k, T: Terminate> Reader<'k, T> {
 
         (self.terminate.get() && index == self.len).then_some(0)
     }
+}
 
+impl<'k, T> Reader<'k, T> {
     #[inline]
     pub(crate) fn as_slice(&self) -> &'k [u8] {
         // SAFETY: `self.ptr` and `self.len` form a valid slice for lifetime 'k
@@ -299,6 +301,14 @@ impl<T: Default> Default for Reader<'_, T> {
         Self::new_prefix(&[])
     }
 }
+
+impl<T: PartialEq> PartialEq for Reader<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice() && self.terminate == other.terminate
+    }
+}
+
+impl<T: Eq> Eq for Reader<'_, T> {}
 
 impl<T: Terminate> key::Read for Reader<'_, T> {
     const LEN: Option<Self::Len> = None;

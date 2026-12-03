@@ -22,6 +22,8 @@
 mod discard;
 pub(crate) mod len;
 mod sized;
+#[cfg(test)]
+mod tests;
 mod r#unsized;
 
 pub(crate) use discard::Discard;

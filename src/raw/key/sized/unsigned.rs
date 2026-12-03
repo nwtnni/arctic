@@ -117,7 +117,7 @@ impl_key!(
 impl_key!(u64, 64, 56);
 
 #[doc(hidden)]
-#[derive(Copy, Clone, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Default)]
 pub struct Reader<const KEY: u8, const EDGE: u8, N> {
     // NOTE: `buffer` is allowed to contain arbitrary bytes beyond
     // the most significant `len` bytes, but must clear them to
@@ -217,6 +217,15 @@ where
     }
 }
 
+impl<const KEY: u8, const EDGE: u8, N: Native> PartialEq for Reader<KEY, EDGE, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && (self.buffer ^ other.buffer).most_significant(self.len.into_u8()) == N::ZERO
+    }
+}
+
+impl<const KEY: u8, const EDGE: u8, N: Native> Eq for Reader<KEY, EDGE, N> {}
+
 #[doc(hidden)]
 #[repr(transparent)]
 #[derive(Default)]
@@ -279,6 +288,7 @@ pub(crate) trait Native:
 {
     const MAX: Self;
     const BITS: u8;
+    const ZERO: Self;
 
     fn from_be_bytes(bytes: &[u8]) -> Self;
 
@@ -307,6 +317,7 @@ macro_rules! impl_native {
     ($($ty:ty: $bits:expr, $into_u64:expr, $from_u64:expr, $into_u128:expr),* $(,)?) => {
         $(
             impl Native for $ty {
+                const ZERO: Self = 0;
                 const MAX: Self = <$ty>::MAX;
                 const BITS: u8 = $bits;
 

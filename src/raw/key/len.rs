@@ -31,7 +31,7 @@ pub(crate) trait Len:
     fn bytes(self) -> usize;
 
     #[cfg_attr(not(test), expect(unused))]
-    fn range_to(self) -> impl Iterator<Item = Self>;
+    fn range_inclusive(self) -> impl Iterator<Item = Self>;
 }
 
 #[doc(hidden)]
@@ -115,7 +115,7 @@ impl<const MAX: usize> Len for Byte<MAX> {
     }
 
     #[inline]
-    fn range_to(self) -> impl Iterator<Item = Self> {
+    fn range_inclusive(self) -> impl Iterator<Item = Self> {
         (0..=self.0).map(Self)
     }
 }
@@ -221,7 +221,7 @@ impl<const MAX: u8> Len for Bit<MAX> {
     }
 
     #[inline]
-    fn range_to(self) -> impl Iterator<Item = Self> {
+    fn range_inclusive(self) -> impl Iterator<Item = Self> {
         (0..=self.0).step_by(8).map(Self)
     }
 }

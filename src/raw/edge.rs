@@ -328,7 +328,7 @@ mod tests {
         where
             M: Meta<Len: Debug>,
         {
-            for index in meta.len().range_to() {
+            for index in meta.len().range_inclusive() {
                 let Some((parent, byte, child)) = meta.try_expand(index) else {
                     assert_eq!(index, meta.len());
                     continue;
@@ -354,7 +354,7 @@ mod tests {
         where
             M: Meta<Len: Debug>,
         {
-            for index in meta.len().range_to() {
+            for index in meta.len().range_inclusive() {
                 let Some((parent, byte, child)) = meta.try_expand(index) else {
                     assert_eq!(index, meta.len());
                     continue;
