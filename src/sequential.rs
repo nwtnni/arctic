@@ -3,7 +3,7 @@
 mod iter;
 pub mod map;
 pub mod set;
-#[cfg(all(test, not(feature = "shuttle")))]
+#[cfg(test)]
 mod tests;
 pub(crate) mod value;
 
