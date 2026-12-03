@@ -8,7 +8,11 @@ use crate::raw::key::Len as _;
 use crate::raw::key::Terminate;
 use crate::sync::Convert;
 
+#[cfg(not(feature = "proptest"))]
 type Byte = crate::raw::key::len::Byte<{ (1 << 13) - 1 }>;
+
+#[cfg(feature = "proptest")]
+type Byte = crate::raw::key::len::Byte<9>;
 
 // Layout:
 // - 0..48: ptr

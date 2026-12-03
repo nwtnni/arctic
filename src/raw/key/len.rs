@@ -99,6 +99,14 @@ impl From<Byte<{ (1 << 13) - 1 }>> for Byte {
     }
 }
 
+#[cfg(feature = "proptest")]
+impl From<Byte<9>> for Byte {
+    #[inline]
+    fn from(len: Byte<9>) -> Self {
+        Self(len.bytes())
+    }
+}
+
 impl<const MAX: usize> Len for Byte<MAX> {
     const ZERO: Self = Self(0);
     const BYTE: Self = Self(1);

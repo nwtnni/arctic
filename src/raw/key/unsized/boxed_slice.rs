@@ -436,14 +436,30 @@ pub(crate) mod proptest {
 
         fn arbitrary_with(len: Self::Parameters) -> Self::Strategy {
             let len = len.start()..=len.end_incl().checked_sub(1).expect("Length must be > 1");
-            perturb::<TERMINATOR, false>(vec(0..=u8::MAX, len.clone()), len.into())
-                .prop_map(|mut vec| {
-                    vec.push(TERMINATOR);
-                    vec
-                })
-                .prop_map(Vec::into_boxed_slice)
-                .prop_map(|boxed_slice| unsafe { Self::new_unchecked(boxed_slice) })
-                .boxed()
+            perturb::<TERMINATOR, false>(
+                vec(
+                    if TERMINATOR > u8::MIN && TERMINATOR < u8::MAX {
+                        prop_oneof![
+                            (TERMINATOR - 1) as u32 => u8::MIN..=TERMINATOR - 1,
+                            (u8::MAX - TERMINATOR - 1) as u32 => TERMINATOR + 1..=u8::MAX,
+                        ]
+                        .boxed()
+                    } else {
+                        let lower = (TERMINATOR == u8::MIN) as u8;
+                        let upper = (TERMINATOR == u8::MAX) as u8;
+                        (lower..=u8::MAX - upper).boxed()
+                    },
+                    len.clone(),
+                ),
+                len.into(),
+            )
+            .prop_map(|mut vec| {
+                vec.push(TERMINATOR);
+                vec
+            })
+            .prop_map(Vec::into_boxed_slice)
+            .prop_map(|boxed_slice| unsafe { Self::new_unchecked(boxed_slice) })
+            .boxed()
         }
     }
 
@@ -479,10 +495,17 @@ pub(crate) mod proptest {
 
             perturb::<TERMINATOR, true>(
                 vec(
-                    prop_oneof![
-                        (TERMINATOR - ASCII_LOWER) as u32 => ASCII_LOWER..=TERMINATOR,
-                        (ASCII_UPPER - TERMINATOR) as u32 => TERMINATOR + 1..=ASCII_UPPER
-                    ],
+                    if TERMINATOR > ASCII_LOWER && TERMINATOR < ASCII_UPPER {
+                        prop_oneof![
+                            (TERMINATOR - ASCII_LOWER - 1) as u32 => ASCII_LOWER..=TERMINATOR - 1,
+                            (ASCII_UPPER - TERMINATOR - 1) as u32 => TERMINATOR + 1..=ASCII_UPPER,
+                        ]
+                        .boxed()
+                    } else {
+                        let lower = (TERMINATOR == ASCII_LOWER) as u8;
+                        let upper = (TERMINATOR == ASCII_UPPER) as u8;
+                        (ASCII_LOWER + lower..=ASCII_UPPER - upper).boxed()
+                    },
                     len.clone(),
                 ),
                 len.into(),

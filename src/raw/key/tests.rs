@@ -1,14 +1,11 @@
 #[cfg(feature = "proptest")]
 mod sequential {
-    use crate::Key;
     use crate::key::Len as _;
     use crate::key::Read;
     use crate::raw::edge;
 
     // Common prefix is consistent with len, prefix, and suffix
-    fn common_prefix<'k, K: Key>(left: impl Into<K::Read<'k>>, right: impl Into<K::Read<'k>>) {
-        let left = left.into();
-        let right = right.into();
+    fn common_prefix<R: Read>(left: R, right: R) {
         let prefix = left.common_prefix(right);
 
         assert!(prefix.len() <= left.len());
@@ -19,10 +16,10 @@ mod sequential {
 
         if let Some((left, right)) = Option::zip(
             left.suffix(prefix.len())
-                .get_byte(<K::Edge as edge::Meta>::Len::ZERO),
+                .get_byte(<R::Edge as edge::Meta>::Len::ZERO),
             right
                 .suffix(prefix.len())
-                .get_byte(<K::Edge as edge::Meta>::Len::ZERO),
+                .get_byte(<R::Edge as edge::Meta>::Len::ZERO),
         ) {
             assert_ne!(left, right);
         }
@@ -30,10 +27,9 @@ mod sequential {
 
     /// `match_exact` (if overridden) is consistent with `match_prefix`
     /// for arbitrary key-edge pairs.
-    fn match_exact_match_prefix<K: Key>(key: K, edge: K::Edge) {
+    fn match_exact_match_prefix<R: Read>(reader: R, edge: R::Edge) {
         use crate::raw::edge::Meta as _;
 
-        let reader = K::Read::from(key.borrow());
         let exact = reader.match_exact(edge);
         let prefix = reader.match_prefix(edge);
 
@@ -47,9 +43,8 @@ mod sequential {
     }
 
     /// `get_edge` returns an edge that is an exact match.
-    fn get_edge_match<K: Key>(key: K) {
-        let reader = K::Read::from(key.borrow());
-        let max = <K::Edge as edge::Meta>::Len::MAX;
+    fn get_edge_match<R: Read>(reader: R) {
+        let max = <R::Edge as edge::Meta>::Len::MAX;
 
         reader
             .len()
@@ -71,15 +66,14 @@ mod sequential {
     }
 
     /// Iterating with `get_edge` and `suffix` covers the entire key.
-    fn get_edge_loop<K: Key>(key: K) {
+    fn get_edge_loop<R: Read>(mut reader: R) {
         use crate::raw::edge::Meta as _;
 
-        let mut reader = K::Read::from(key.borrow());
         let total = reader.len();
-        let mut partial = K::Len::ZERO;
+        let mut partial = R::Len::ZERO;
 
-        while reader.len() > K::Len::ZERO {
-            let edge = reader.get_edge(<K::Edge as edge::Meta>::Len::MAX);
+        while reader.len() > R::Len::ZERO {
+            let edge = reader.get_edge(<R::Edge as edge::Meta>::Len::MAX);
             partial += edge.len().into();
             reader = reader.suffix(edge.len().into());
         }
@@ -89,6 +83,10 @@ mod sequential {
 
     macro_rules! impl_suite {
         ($module:ident, $key:ty) => {
+            impl_suite!($module, $key, $key);
+        };
+
+        ($module:ident, $key:ty, $convert:ty) => {
             mod $module {
                 use core::borrow::Borrow as _;
 
@@ -100,8 +98,12 @@ mod sequential {
                     #[test]
                     fn common_prefix_random(left: $key, right: $key) {
                         let left: &<$key as Key>::Borrowed = left.borrow();
+                        let left = <$convert as Key>::Read::from(left);
+
                         let right: &<$key as Key>::Borrowed = right.borrow();
-                        super::common_prefix::<$key>(left, right);
+                        let right = <$convert as Key>::Read::from(right);
+
+                        super::common_prefix(left, right);
                     }
 
                     #[test]
@@ -110,24 +112,30 @@ mod sequential {
                         use crate::key::Read as _;
 
                         let key: &<$key as Key>::Borrowed = key.borrow();
-                        let key = <$key as Key>::Read::from(key);
+                        let key = <$convert as Key>::Read::from(key);
                         for len in key.len().range_inclusive() {
-                            super::common_prefix::<$key>(key,  key.prefix(len));
+                            super::common_prefix(key, key.prefix(len));
                         }
                     }
 
                     #[test]
-                    fn match_exact_match_prefix(key: $key, edge: <$key as Key>::Edge) {
+                    fn match_exact_match_prefix(key: $key, edge: <$convert as Key>::Edge) {
+                        let key: &<$key as Key>::Borrowed = key.borrow();
+                        let key = <$convert as Key>::Read::from(key);
                         super::match_exact_match_prefix(key, edge)
                     }
 
                     #[test]
                     fn get_edge_match(key: $key) {
+                        let key: &<$key as Key>::Borrowed = key.borrow();
+                        let key = <$convert as Key>::Read::from(key);
                         super::get_edge_match(key)
                     }
 
                     #[test]
                     fn get_edge_loop(key: $key) {
+                        let key: &<$key as Key>::Borrowed = key.borrow();
+                        let key = <$convert as Key>::Read::from(key);
                         super::get_edge_loop(key)
                     }
                 }
@@ -140,6 +148,7 @@ mod sequential {
     impl_suite!(u64, u64);
     impl_suite!(u128, u128);
     impl_suite!(array_27, [u8; 27]);
+
     impl_suite!(
         boxed_slice_non_null,
         crate::key::BoxedSlice<crate::key::NonNull>
@@ -153,7 +162,28 @@ mod sequential {
         crate::key::BoxedStr<crate::key::NonNull>
     );
     impl_suite!(
-        boxed_str_terminated_newline,
+        boxed_str_terminated_excl,
         crate::key::BoxedStr<crate::key::Terminated<b'!'>>
+    );
+
+    impl_suite!(
+        slice_non_null,
+        crate::key::BoxedSlice<crate::key::NonNull>,
+        &crate::key::Slice<crate::key::NonNull>
+    );
+    impl_suite!(
+        slice_terminated_0,
+        crate::key::BoxedSlice<crate::key::Terminated<0>>,
+        &crate::key::Slice<crate::key::Terminated<0>>
+    );
+    impl_suite!(
+        str_non_null,
+        crate::key::BoxedStr<crate::key::NonNull>,
+        &crate::key::Str<crate::key::NonNull>
+    );
+    impl_suite!(
+        str_terminated_tilde,
+        crate::key::BoxedStr<crate::key::Terminated<b'~'>>,
+        &crate::key::Str<crate::key::Terminated<b'~'>>
     );
 }
