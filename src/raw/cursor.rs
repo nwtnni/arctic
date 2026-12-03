@@ -109,6 +109,10 @@ where
                 && let edge::Child::Node(node) = child
                 && let Some(byte) = self.reader.get_byte(len_edge)
             {
+                if R::is_terminator(byte) {
+                    return None;
+                }
+
                 let next = unsafe { node.get(byte) }?;
                 self.push(len_edge, node, next);
                 continue;
@@ -136,7 +140,7 @@ where
         mut edge: Edge<R::Edge>,
     ) -> Option<Value<R::Edge>> {
         loop {
-            let len = self.reader.match_exact(edge.meta())?;
+            let len = self.reader.match_exact(edge.meta()).ok()?;
 
             match edge.child()? {
                 edge::Child::Node(node) => {
@@ -174,7 +178,7 @@ where
             // prefix - self.len()             |--|
             let reader = self.reader.prefix(prefix - self.len());
 
-            let Some(len) = reader.match_exact(edge.meta()) else {
+            let Ok(len) = reader.match_exact(edge.meta()) else {
                 return Ok(None);
             };
 
@@ -211,7 +215,7 @@ where
                 return Insert::Value { value: None, edge };
             };
 
-            let Some(len) = self.reader.match_exact(edge.meta()) else {
+            let Ok(len) = self.reader.match_exact(edge.meta()) else {
                 // Case: partial match, expand edge
                 return Insert::Value { value: None, edge };
             };
@@ -253,7 +257,7 @@ where
     ) -> (Edge<R::Edge>, Option<NonNull<Atomic128<Edge<R::Edge>>>>) {
         let meta = old.meta();
 
-        match meta.try_expand(self.reader.match_prefix(meta)) {
+        match meta.try_expand(self.reader.match_exact(meta).unwrap_or_else(|len| len)) {
             None => Edge::new_path(self.reader, value),
             Some((parent, old_byte, old_child)) => {
                 let len_parent = parent.len();

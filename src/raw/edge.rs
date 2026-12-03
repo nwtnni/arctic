@@ -129,7 +129,7 @@ impl<M: Meta> Edge<M> {
     where
         R: key::Read<Edge = M>,
     {
-        let edge = reader.get_edge(<M as edge::Meta>::Len::MAX);
+        let edge = reader.get_edge();
 
         let Some(byte) = reader.get_byte(edge.len()) else {
             // Fast path: remaining bytes fit in one edge
@@ -289,6 +289,9 @@ pub(crate) trait Meta:
 
     /// The length of compressed edge bytes.
     fn len(self) -> Self::Len;
+
+    /// Returns the compressed edge byte at the given index.
+    fn get(self, index: Self::Len) -> Option<u8>;
 
     /// Indicate whether this is a value.
     fn with_value(self, value: bool) -> Self;

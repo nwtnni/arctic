@@ -1,5 +1,6 @@
 use core::ops::RangeFull;
 
+use crate::key::ScanInto;
 use crate::raw;
 use crate::raw::Cursor;
 use crate::raw::Edge;
@@ -39,9 +40,9 @@ impl<K: Key> Map<K> {
     #[inline]
     pub(crate) unsafe fn prefix<'k>(
         &self,
-        prefix: impl Into<K::Read<'k>>,
+        prefix: impl ScanInto<K::Read<'k>>,
     ) -> raw::Shard<'_, 'k, K, RangeFull> {
-        unsafe { raw::Shard::<K>::new_prefix(self.root(), prefix.into()) }
+        unsafe { raw::Shard::<K>::new_prefix(self.root(), prefix.into_scan()) }
     }
 
     #[inline]

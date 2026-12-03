@@ -4,6 +4,7 @@ use core::ffi::CStr;
 use core::fmt::Debug;
 use core::marker::PhantomData;
 
+use crate::key::ScanFrom;
 use crate::raw::edge;
 use crate::raw::edge::Meta as _;
 use crate::raw::key;
@@ -183,24 +184,35 @@ where
     }
 }
 
-impl<'k, T: Terminate> From<&'k [u8]> for Reader<'k, T> {
+impl<'k, T: Terminate> ScanFrom<&'k [u8]> for Reader<'k, T> {
     #[inline]
-    fn from(prefix: &'k [u8]) -> Self {
-        Self(r#unsized::boxed_slice::Reader::from(prefix))
+    fn scan_from(key: &'k [u8]) -> Self {
+        Self(r#unsized::boxed_slice::Reader::new_prefix(key))
     }
 }
 
-impl<'k, T: Terminate> From<&'k str> for Reader<'k, T> {
+impl<'k, I, R> ScanFrom<&'k Slice<I, R>> for Reader<'k, I::Terminate>
+where
+    I: r#unsized::Invariant,
+    R: ?Sized + Raw,
+{
     #[inline]
-    fn from(prefix: &'k str) -> Self {
-        Self::from(prefix.as_bytes())
+    fn scan_from(key: &'k Slice<I, R>) -> Self {
+        Self::scan_from(key.as_raw().as_ref())
     }
 }
 
-impl<'k, const N: usize, T: Terminate> From<&'k [u8; N]> for Reader<'k, T> {
+impl<'k, const N: usize, T: Terminate> ScanFrom<&'k [u8; N]> for Reader<'k, T> {
     #[inline]
-    fn from(prefix: &'k [u8; N]) -> Self {
-        Self::from(prefix.as_slice())
+    fn scan_from(key: &'k [u8; N]) -> Self {
+        Self::scan_from(key.as_slice())
+    }
+}
+
+impl<'k, T: Terminate> ScanFrom<&'k str> for Reader<'k, T> {
+    #[inline]
+    fn scan_from(key: &'k str) -> Self {
+        Self::scan_from(key.as_bytes())
     }
 }
 
@@ -214,14 +226,41 @@ impl<T: Terminate> key::Read for Reader<'_, T> {
         self.0.len()
     }
 
-    fn get_edge(&self, len: <Self::Edge as edge::Meta>::Len) -> Self::Edge {
-        edge::Slice::new(self.0.as_non_null(), self.0.len_slice().min_byte(len)).with_terminate(
-            T::new(self.0.terminate.get() && self.0.len_slice() < len.into()),
+    fn get_edge(&self) -> Self::Edge {
+        edge::Slice::new(
+            self.0.as_non_null(),
+            self.0
+                .len_slice()
+                .min_byte(<Self::Edge as edge::Meta>::Len::MAX),
         )
+        .with_terminate(T::new(
+            self.0.terminate.get()
+                && self.0.len_slice() < <Self::Edge as edge::Meta>::Len::MAX.into(),
+        ))
     }
 
     fn get_byte(&self, index: <Self::Edge as edge::Meta>::Len) -> Option<u8> {
         self.0.get_byte(index.bytes())
+    }
+
+    #[inline]
+    fn is_terminator(byte: u8) -> bool {
+        T::is_terminator(byte)
+    }
+
+    fn match_exact(
+        &self,
+        meta: Self::Edge,
+    ) -> Result<<Self::Edge as edge::Meta>::Len, <Self::Edge as edge::Meta>::Len> {
+        let len = self.match_prefix(meta);
+
+        let terminate = self.0.terminate.get()
+            && Byte::from(len) == self.0.len_slice()
+            && len == meta.len_slice()
+            && meta.is_terminate();
+
+        let len = len + unsafe { Byte::new_unchecked(terminate as usize) };
+        if len >= meta.len() { Ok(len) } else { Err(len) }
     }
 
     fn match_prefix(&self, meta: edge::Slice<T>) -> <Self::Edge as edge::Meta>::Len {
@@ -229,12 +268,7 @@ impl<T: Terminate> key::Read for Reader<'_, T> {
             meta.as_slice()
         }));
 
-        let terminate = self.0.terminate.get()
-            && index == self.0.len_slice()
-            && index == meta.len_slice().into()
-            && meta.is_terminate();
-
-        unsafe { Byte::new_unchecked(index.bytes() + terminate as usize) }
+        unsafe { Byte::new_unchecked(index.bytes()) }
     }
 
     #[inline]

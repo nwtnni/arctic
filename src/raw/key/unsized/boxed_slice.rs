@@ -8,6 +8,7 @@ use core::ptr::NonNull;
 use std::ffi::CString;
 
 use crate::Key;
+use crate::key::ScanFrom;
 use crate::raw::edge;
 use crate::raw::edge::Meta as _;
 use crate::raw::key;
@@ -186,28 +187,39 @@ where
     }
 }
 
-impl<'k, T: Terminate> From<&'k [u8]> for Reader<'k, T> {
+impl<'k, T: Terminate> ScanFrom<&'k [u8]> for Reader<'k, T> {
     #[inline]
-    fn from(prefix: &'k [u8]) -> Self {
-        Reader::new_prefix(prefix)
+    fn scan_from(key: &'k [u8]) -> Self {
+        Reader::new_prefix(key)
     }
 }
 
-impl<'k, T: Terminate> From<&'k str> for Reader<'k, T> {
+impl<'k, I, R> ScanFrom<&'k Slice<I, R>> for Reader<'k, I::Terminate>
+where
+    I: r#unsized::Invariant,
+    R: ?Sized + r#unsized::slice::Raw,
+{
     #[inline]
-    fn from(prefix: &'k str) -> Self {
-        Self::from(prefix.as_bytes())
+    fn scan_from(key: &'k Slice<I, R>) -> Self {
+        Self::scan_from(key.as_raw().as_ref())
     }
 }
 
-impl<'k, const N: usize, T: Terminate> From<&'k [u8; N]> for Reader<'k, T> {
+impl<'k, const N: usize, T: Terminate> ScanFrom<&'k [u8; N]> for Reader<'k, T> {
     #[inline]
-    fn from(prefix: &'k [u8; N]) -> Self {
-        Self::from(prefix.as_slice())
+    fn scan_from(key: &'k [u8; N]) -> Self {
+        Self::scan_from(key.as_slice())
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+impl<'k, T: Terminate> ScanFrom<&'k str> for Reader<'k, T> {
+    #[inline]
+    fn scan_from(key: &'k str) -> Self {
+        Self::scan_from(key.as_bytes())
+    }
+}
+
+#[derive(Copy, Clone)]
 pub struct Reader<'k, T> {
     // Not using slices in order to preserve the
     // pointer provenance of the original slice for
@@ -216,6 +228,12 @@ pub struct Reader<'k, T> {
     pub(crate) len: usize,
     pub(super) terminate: T,
     slice: PhantomData<&'k [u8]>,
+}
+
+impl<T> core::fmt::Debug for Reader<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_slice().fmt(f)
+    }
 }
 
 impl<'k, T: Default> Reader<'k, T> {
@@ -286,8 +304,8 @@ impl<T: Terminate> key::Read for Reader<'_, T> {
     }
 
     #[inline]
-    fn get_edge(&self, len: <Self::Edge as edge::Meta>::Len) -> Self::Edge {
-        let len = self.len().min_bit(len);
+    fn get_edge(&self) -> Self::Edge {
+        let len = self.len().min_bit(<Self::Edge as edge::Meta>::Len::MAX);
         edge::Le::new(r#unsized::read_u64(self.as_slice()), len)
     }
 
@@ -296,22 +314,32 @@ impl<T: Terminate> key::Read for Reader<'_, T> {
         self.get_byte(index.bytes())
     }
 
-    // Override to avoid bit <-> byte conversion
     #[inline]
-    fn match_exact(&self, edge: Self::Edge) -> Option<<Self::Edge as edge::Meta>::Len> {
+    fn is_terminator(byte: u8) -> bool {
+        T::is_terminator(byte)
+    }
+
+    #[inline]
+    fn match_exact(
+        &self,
+        edge: Self::Edge,
+    ) -> Result<<Self::Edge as edge::Meta>::Len, <Self::Edge as edge::Meta>::Len> {
         let len_match =
             (edge.into_raw() ^ r#unsized::read_u64(self.as_slice())).trailing_zeros() as u8;
         let len_edge = edge.len();
-        (len_match >= len_edge.into_u8()).then_some(len_edge)
+        if len_match >= len_edge.into_u8() {
+            Ok(len_edge)
+        } else {
+            Err(Bit::new_masked(len_match))
+        }
     }
 
     #[inline]
     fn match_prefix(&self, edge: Self::Edge) -> <Self::Edge as edge::Meta>::Len {
-        let len_match = (edge.into_raw() ^ r#unsized::read_u64(self.as_slice())
-            // HACK: branchless clamp to `Self::Edge::Len::MAX`
-            | const { 1u64 << <Self::Edge as edge::Meta>::Len::MAX.into_u8() })
-        .trailing_zeros() as u8;
-        unsafe { Bit::new_unchecked(len_match) }
+        Bit::new_masked(
+            ((edge.into_raw() ^ r#unsized::read_u64(self.as_slice())).trailing_zeros() as u8)
+                .min(edge.len_slice::<T>().into_u8()),
+        )
     }
 
     #[inline]

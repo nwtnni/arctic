@@ -50,7 +50,6 @@ use core::borrow::Borrow;
 use core::fmt;
 
 use crate::raw::edge;
-use crate::raw::edge::Meta as _;
 
 /// Byte sequence that can be stored in an adaptive radix tree.
 ///
@@ -87,7 +86,9 @@ pub trait Key: Borrow<Self::Borrowed> {
 
     /// Tracks key length and allows extracting edges and slicing key bytes.
     #[expect(private_bounds)]
-    type Read<'k>: Read<Edge = Self::Edge, Len = Self::Len> + From<&'k Self::Borrowed>;
+    type Read<'k>: Read<Edge = Self::Edge, Len = Self::Len>
+        + From<&'k Self::Borrowed>
+        + ScanFrom<&'k Self::Borrowed>;
 
     /// Constructs a key from an initial reader prefix and sequence of bytes and edges.
     #[expect(private_bounds)]
@@ -131,6 +132,38 @@ pub trait Split: Key {
     fn split_last<'k>(key: &'k Self::Borrowed) -> (Self::Read<'k>, u8);
 }
 
+/// Conversion from a key type `T` into a key reader usable
+/// for range or prefix scans.
+pub trait ScanFrom<T>: Sized {
+    /// Convert from a key type into a key reader.
+    fn scan_from(key: T) -> Self;
+}
+
+/// Conversion from a key type into a key reader `R` usable
+/// for range or prefix scans.
+pub trait ScanInto<R>: Copy {
+    /// Convert from a key type into a key reader.
+    fn into_scan(self) -> R;
+}
+
+impl<R> ScanFrom<R> for R {
+    #[inline]
+    fn scan_from(key: R) -> Self {
+        key
+    }
+}
+
+impl<T, R> ScanInto<R> for T
+where
+    T: Copy,
+    R: ScanFrom<T>,
+{
+    #[inline]
+    fn into_scan(self) -> R {
+        R::scan_from(self)
+    }
+}
+
 pub(crate) trait Read: Copy + fmt::Debug + Default + Eq {
     // Hint for fixed-size keys
     const LEN: Option<Self::Len>;
@@ -140,7 +173,7 @@ pub(crate) trait Read: Copy + fmt::Debug + Default + Eq {
 
     fn len(&self) -> Self::Len;
 
-    fn get_edge(&self, len: <Self::Edge as edge::Meta>::Len) -> Self::Edge;
+    fn get_edge(&self) -> Self::Edge;
 
     fn get_byte(&self, index: <Self::Edge as edge::Meta>::Len) -> Option<u8>;
 
@@ -155,15 +188,19 @@ pub(crate) trait Read: Copy + fmt::Debug + Default + Eq {
     }
 
     #[inline]
-    fn match_exact(&self, meta: Self::Edge) -> Option<<Self::Edge as edge::Meta>::Len> {
-        let len_match = self.match_prefix(meta);
-        let len_edge = meta.len();
-        (len_match >= len_edge).then_some(len_edge)
+    fn is_terminator(_byte: u8) -> bool {
+        false
     }
 
-    /// Returns the approximate common prefix length between this reader and `meta`.
-    /// Implementors are allowed to overestimate, but not underestimate.
-    fn match_prefix(&self, meta: Self::Edge) -> <Self::Edge as edge::Meta>::Len;
+    fn match_exact(
+        &self,
+        edge: Self::Edge,
+    ) -> Result<<Self::Edge as edge::Meta>::Len, <Self::Edge as edge::Meta>::Len>;
+
+    #[inline]
+    fn match_prefix(&self, edge: Self::Edge) -> <Self::Edge as edge::Meta>::Len {
+        self.match_exact(edge).unwrap_or_else(|len| len)
+    }
 
     fn prefix(self, end: Self::Len) -> Self;
     fn suffix(self, start: Self::Len) -> Self;

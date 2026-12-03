@@ -11,6 +11,7 @@ use std::collections::btree_map;
 
 #[cfg_attr(not(doc), expect(unused))]
 use crate::SequentialMap;
+use crate::key::ScanInto;
 use crate::raw;
 use crate::raw::Cursor;
 use crate::raw::Edge;
@@ -393,7 +394,7 @@ where
 
     /// Get an immutable reference to the subtree of keys beginning with `prefix`.
     #[inline]
-    pub fn prefix<'k>(&self, prefix: impl Into<K::Read<'k>>) -> Shard<'_, 'k, K, V, RangeFull> {
+    pub fn prefix<'k>(&self, prefix: impl ScanInto<K::Read<'k>>) -> Shard<'_, 'k, K, V, RangeFull> {
         unsafe { Shard::new(self.raw.prefix(prefix)) }
     }
 
@@ -414,7 +415,10 @@ where
 
     /// Get a mutable reference to the subtree of keys beginning with `prefix`.
     #[inline]
-    pub fn prefix_mut<'k>(&mut self, prefix: K::Read<'k>) -> ShardMut<'_, 'k, K, V, RangeFull> {
+    pub fn prefix_mut<'k>(
+        &mut self,
+        prefix: impl ScanInto<K::Read<'k>>,
+    ) -> ShardMut<'_, 'k, K, V, RangeFull> {
         unsafe { ShardMut::new(self.prefix(prefix)) }
     }
 

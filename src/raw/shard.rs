@@ -47,6 +47,7 @@ where
         let Some(edge) = cursor.traverse_prefix() else {
             return Self::empty(..);
         };
+
         let len = cursor.len();
         let prefix = prefix.prefix(len);
         unsafe { Shard::new(cursor.edge() as *const _ as *mut _, edge, prefix, ..) }

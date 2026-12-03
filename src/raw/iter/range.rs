@@ -1,4 +1,3 @@
-use core::cmp;
 use core::fmt::Debug;
 use core::marker::PhantomData;
 use core::ops::ControlFlow;
@@ -13,6 +12,7 @@ use core::sync::atomic::Ordering;
 use crate::ConcurrentMap;
 #[cfg_attr(not(doc), expect(unused))]
 use crate::SequentialMap;
+use crate::key::ScanInto;
 use crate::raw;
 use crate::raw::Edge;
 use crate::raw::edge;
@@ -352,27 +352,27 @@ where
     }
 }
 
-impl<R: key::Read, T: Into<R> + Copy + Ord> Range<R> for RangeInclusive<T> {
+impl<R: key::Read, T: ScanInto<R> + Copy + Ord> Range<R> for RangeInclusive<T> {
     type Lower = Include<R>;
     type Upper = Include<R>;
 
     #[inline]
     #[expect(private_interfaces)]
     fn lower(&self, start: R::Len) -> Self::Lower {
-        Include((*self.start()).into().suffix(start))
+        Include((*self.start()).into_scan().suffix(start))
     }
 
     #[inline]
     #[expect(private_interfaces)]
     fn upper(&self, start: R::Len) -> Self::Upper {
-        Include((*self.end()).into().suffix(start))
+        Include((*self.end()).into_scan().suffix(start))
     }
 
     #[inline]
     fn common_prefix(&self) -> Option<R> {
         if self.start() <= self.end() {
-            let lower = (*self.start()).into();
-            let upper = (*self.end()).into();
+            let lower = (*self.start()).into_scan();
+            let upper = (*self.end()).into_scan();
             Some(lower.common_prefix(upper))
         } else {
             None
@@ -380,14 +380,14 @@ impl<R: key::Read, T: Into<R> + Copy + Ord> Range<R> for RangeInclusive<T> {
     }
 }
 
-impl<R: key::Read, T: Into<R> + Copy> Range<R> for RangeFrom<T> {
+impl<R: key::Read, T: ScanInto<R> + Copy> Range<R> for RangeFrom<T> {
     type Lower = Include<R>;
     type Upper = Unbound<R>;
 
     #[inline]
     #[expect(private_interfaces)]
     fn lower(&self, start: R::Len) -> Self::Lower {
-        Include(self.start.into().suffix(start))
+        Include(self.start.into_scan().suffix(start))
     }
 
     #[inline]
@@ -397,7 +397,7 @@ impl<R: key::Read, T: Into<R> + Copy> Range<R> for RangeFrom<T> {
     }
 }
 
-impl<R: key::Read, T: Into<R> + Copy> Range<R> for RangeToInclusive<T> {
+impl<R: key::Read, T: ScanInto<R> + Copy> Range<R> for RangeToInclusive<T> {
     type Lower = Unbound<R>;
     type Upper = Include<R>;
 
@@ -410,7 +410,7 @@ impl<R: key::Read, T: Into<R> + Copy> Range<R> for RangeToInclusive<T> {
     #[inline]
     #[expect(private_interfaces)]
     fn upper(&self, start: R::Len) -> Self::Upper {
-        Include(self.end.into().suffix(start))
+        Include(self.end.into_scan().suffix(start))
     }
 }
 
@@ -452,29 +452,33 @@ where
     fn check(&mut self, edge: M) -> Option<Self::Bound>;
 }
 
-#[expect(private_bounds)]
-impl<R: key::Read> Include<R> {
-    #[inline]
-    fn check_eq(&mut self, len: <R::Edge as edge::Meta>::Len) -> Option<u8> {
-        let next = self.0.get_byte(len);
-        let skip = match next {
-            None => R::Len::ZERO,
-            Some(_) => R::Len::BYTE,
-        };
-        self.0 = self.0.suffix(skip + len.into());
-        next
-    }
-}
-
 impl<R: key::Read> Lower<R::Edge> for Include<R> {
     type Bound = Option<u8>;
 
     fn check(&mut self, edge: R::Edge) -> Option<Self::Bound> {
-        let len = edge.len();
-        match edge.cmp(&self.0.get_edge(len)) {
-            cmp::Ordering::Less => None,
-            cmp::Ordering::Equal => Some(self.check_eq(len)),
-            cmp::Ordering::Greater => Some(None),
+        let len = self.0.match_prefix(edge);
+
+        match (edge.get(len), self.0.get_byte(len)) {
+            (None | Some(_), None) => Some(None),
+
+            (None, Some(_)) if edge.is_value() => None,
+            (None, Some(b)) if R::is_terminator(b) => {
+                self.0 = self.0.suffix(self.0.len());
+                Some(Some(1))
+            }
+            (None, Some(b)) => {
+                self.0 = self.0.suffix(R::Len::BYTE + len.into());
+                Some(Some(b))
+            }
+
+            (Some(a), Some(b)) if R::is_terminator(a) || a < b => {
+                validate!(!R::is_terminator(a) || edge.is_value());
+                None
+            }
+            (Some(a), Some(b)) => {
+                validate!(a > b);
+                Some(None)
+            }
         }
     }
 }
@@ -483,11 +487,27 @@ impl<R: key::Read> Upper<R::Edge> for Include<R> {
     type Bound = Option<u8>;
 
     fn check(&mut self, edge: R::Edge) -> Option<Self::Bound> {
-        let len = edge.len();
-        match edge.cmp(&self.0.get_edge(len)) {
-            cmp::Ordering::Less => Some(None),
-            cmp::Ordering::Equal => Some(self.check_eq(len)),
-            cmp::Ordering::Greater => None,
+        let len = self.0.match_prefix(edge);
+
+        match (edge.get(len), self.0.get_byte(len)) {
+            (None, None) if R::is_terminator(0) => Some(Some(0)),
+            (None, None) => edge.is_value().then_some(None),
+
+            (Some(a), None) => R::is_terminator(a).then(|| {
+                validate!(edge.is_value());
+                None
+            }),
+
+            (None, Some(b)) => {
+                self.0 = self.0.suffix(R::Len::BYTE + len.into());
+                Some(Some(b))
+            }
+
+            (Some(a), Some(b)) if a > b => None,
+            (Some(a), Some(b)) => {
+                validate!(a < b || R::is_terminator(a) && R::is_terminator(b));
+                Some(None)
+            }
         }
     }
 }

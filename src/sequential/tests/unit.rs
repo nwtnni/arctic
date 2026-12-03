@@ -202,7 +202,7 @@ fn range_from_u32() {
         map.range(&[0x00, 0x00, 0x00, 0x00]..)
             .entries(Order::Ascend)
             .count(),
-        1,
+        2,
     );
 }
 
@@ -213,7 +213,7 @@ fn range_from_boxed_str_non_null() {
     map.insert(Str::new("ab").unwrap(), 0).unwrap();
 
     assert_eq!(map.range("a"..).entries(Order::Ascend).count(), 2);
-    assert_eq!(map.range("aa"..).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.range("aa"..).entries(Order::Ascend).count(), 2);
     assert_eq!(map.range("aaa"..).entries(Order::Ascend).count(), 1);
     assert_eq!(map.range("aa\0"..).entries(Order::Ascend).count(), 1);
 }
@@ -225,7 +225,7 @@ fn range_from_str_non_null() {
     map.insert(Str::<NonNull>::new("ab").unwrap(), 0).unwrap();
 
     assert_eq!(map.range("a"..).entries(Order::Ascend).count(), 2);
-    assert_eq!(map.range("aa"..).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.range("aa"..).entries(Order::Ascend).count(), 2);
     assert_eq!(map.range("aaa"..).entries(Order::Ascend).count(), 1);
     assert_eq!(map.range("aa\0"..).entries(Order::Ascend).count(), 1);
 }

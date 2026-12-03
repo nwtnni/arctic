@@ -6,6 +6,7 @@ use crate::raw::edge::Meta as _;
 use crate::raw::key;
 use crate::raw::key::Len as _;
 use crate::raw::key::Read as _;
+use crate::raw::key::ScanFrom;
 use crate::raw::key::len::Bit;
 use crate::sync::Convert as _;
 
@@ -78,29 +79,30 @@ macro_rules! impl_key {
                 }
             }
 
-            impl<'k> From<&'k [u8]> for Reader<$key, $edge, $ty> {
+            impl ScanFrom<$ty> for Reader<$key, $edge, $ty> {
                 #[inline]
-                fn from(prefix: &'k [u8]) -> Self {
-                    Self {
-                        buffer: Native::from_be_bytes(prefix),
+                fn scan_from(key: $ty) -> Self {
+                    Self::from(key)
+                }
+            }
+
+            impl<'k> ScanFrom<&'k $ty> for Reader<$key, $edge, $ty> {
+                #[inline]
+                fn scan_from(key: &'k $ty) -> Self {
+                    Self::from(key)
+                }
+            }
+
+            impl<'k, const N: usize> ScanFrom<&'k [u8; N]> for Reader<$key, $edge, $ty> {
+                #[inline]
+                fn scan_from(key: &'k [u8; N]) -> Self {
+                    const { assert!(N <= ($key >> 3)) }
+                    Reader {
+                        buffer: Native::from_be_bytes(key),
                         len: unsafe {
-                            Bit::new_unchecked((prefix.len() << 3).min($key as usize) as u8)
+                            Bit::new_unchecked((key.len() << 3).min($key as usize) as u8)
                         },
                     }
-                }
-            }
-
-            impl<'k> From<&'k str> for Reader<$key, $edge, $ty> {
-                #[inline]
-                fn from(prefix: &'k str) -> Self {
-                    Self::from(prefix.as_bytes())
-                }
-            }
-
-            impl<'k, const N: usize> From<&'k [u8; N]> for Reader<$key, $edge, $ty> {
-                #[inline]
-                fn from(prefix: &'k [u8; N]) -> Self {
-                    Self::from(prefix.as_slice())
                 }
             }
         )*
@@ -142,8 +144,8 @@ where
     }
 
     #[inline]
-    fn get_edge(&self, len: <Self::Edge as edge::Meta>::Len) -> Self::Edge {
-        let len = Self::Len::min::<EDGE, KEY>(len, self.len);
+    fn get_edge(&self) -> Self::Edge {
+        let len = Self::Len::min::<EDGE, KEY>(<Self::Edge as edge::Meta>::Len::MAX, self.len);
         edge::Be::new(self.buffer.most_significant_u64(), len)
     }
 
@@ -158,21 +160,18 @@ where
     }
 
     #[inline]
-    fn match_exact(&self, edge: Self::Edge) -> Option<<Self::Edge as edge::Meta>::Len> {
+    fn match_exact(
+        &self,
+        edge: Self::Edge,
+    ) -> Result<<Self::Edge as edge::Meta>::Len, <Self::Edge as edge::Meta>::Len> {
         let len_match =
             (edge.into_raw() ^ self.buffer.most_significant_u64()).leading_zeros() as u8;
         let len_edge = edge.len();
-        (len_match >= len_edge.into_u8()).then_some(len_edge)
-    }
-
-    #[inline]
-    fn match_prefix(&self, edge: Self::Edge) -> <Self::Edge as edge::Meta>::Len {
-        let len_match = (edge.into_raw() ^ self.buffer.most_significant_u64()
-            // HACK: branchless clamp to `Self::Edge::Len::MAX`
-            | const { 1u64.rotate_right(<Self::Edge as edge::Meta>::Len::MAX.into_u8() as u32 + 1) })
-        .leading_zeros() as u8;
-
-        unsafe { Bit::new_unchecked(len_match) }
+        if len_match >= len_edge.into_u8() {
+            Ok(len_edge)
+        } else {
+            Err(Bit::new_masked(len_match))
+        }
     }
 
     #[inline]

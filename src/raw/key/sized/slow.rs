@@ -90,8 +90,8 @@ impl key::Read for Reader {
     }
 
     #[inline]
-    fn get_edge(&self, len: <Self::Edge as edge::Meta>::Len) -> Self::Edge {
-        let len = self.len.min_bit(len);
+    fn get_edge(&self) -> Self::Edge {
+        let len = self.len.min_bit(<Self::Edge as edge::Meta>::Len::MAX);
         edge::Le::new(u64::from_le_bytes(self.buffer), len)
     }
 
@@ -105,14 +105,17 @@ impl key::Read for Reader {
         }
     }
 
-    #[inline]
-    fn match_prefix(&self, edge: Self::Edge) -> <Self::Edge as edge::Meta>::Len {
-        let index = r#unsized::common_prefix(
+    fn match_exact(
+        &self,
+        edge: Self::Edge,
+    ) -> Result<<Self::Edge as edge::Meta>::Len, <Self::Edge as edge::Meta>::Len> {
+        let len = r#unsized::common_prefix(
             &self.buffer[..self.len().bytes()],
             &edge.into_raw().to_le_bytes()[..edge.len().bytes()],
         );
 
-        unsafe { Bit::new_unchecked((index << 3) as u8) }
+        let len = unsafe { Bit::new_unchecked((len << 3) as u8) };
+        if len >= edge.len() { Ok(len) } else { Err(len) }
     }
 
     #[inline]

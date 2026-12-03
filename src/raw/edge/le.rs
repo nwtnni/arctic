@@ -5,6 +5,7 @@ use core::fmt::Debug;
 use core::ops::BitAnd as _;
 use core::ops::BitOr as _;
 
+use crate::key::Terminate;
 use crate::raw::edge;
 use crate::raw::edge::Meta as _;
 use crate::raw::key::Len as _;
@@ -41,6 +42,17 @@ impl Le {
     }
 }
 
+impl Le {
+    #[inline]
+    pub(crate) fn len_slice<T: Terminate>(self) -> Bit {
+        let mut len = self.len();
+        if T::new(self.is_value() && len > Bit::ZERO).get() {
+            len -= Bit::BYTE;
+        }
+        len
+    }
+}
+
 impl edge::Meta for Le {
     const NULL: Self = Self(0);
 
@@ -61,6 +73,11 @@ impl edge::Meta for Le {
     #[inline]
     fn is_frozen(self) -> bool {
         self.0 & Self::MASK_FROZEN > 0
+    }
+
+    #[inline]
+    fn get(self, index: Self::Len) -> Option<u8> {
+        (index < self.len()).then_some((self.into_raw() >> index.into_u8()) as u8)
     }
 
     #[inline]
@@ -181,8 +198,8 @@ impl Convert<u64> for Le {
     }
 
     #[inline]
-    unsafe fn from_raw_unchecked(into_raw: u64) -> Self {
-        Self(into_raw)
+    unsafe fn from_raw_unchecked(raw: u64) -> Self {
+        Self(raw)
     }
 }
 
@@ -191,7 +208,10 @@ impl Debug for Le {
         f.debug_struct("Le")
             .field("value", &self.is_value())
             .field("frozen", &self.is_frozen())
-            .field("keys", &&self.0.to_le_bytes()[..self.len().bytes()])
+            .field(
+                "keys",
+                &&self.into_raw().to_le_bytes()[..self.len().bytes()],
+            )
             .finish()
     }
 }

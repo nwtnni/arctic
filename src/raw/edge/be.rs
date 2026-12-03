@@ -62,6 +62,11 @@ impl<const CAPACITY: u8> edge::Meta for Be<CAPACITY> {
     }
 
     #[inline]
+    fn get(self, index: Self::Len) -> Option<u8> {
+        (index < self.len()).then_some(self.0.rotate_left(8 + index.into_u8() as u32) as u8)
+    }
+
+    #[inline]
     fn with_value(self, value: bool) -> Self {
         Self(if value {
             self.0 | Self::MASK_VALUE

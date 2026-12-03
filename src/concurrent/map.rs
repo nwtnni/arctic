@@ -16,6 +16,7 @@ use crate::concurrent::iter;
 use crate::concurrent::smr;
 use crate::concurrent::smr::Guard as _;
 use crate::concurrent::value;
+use crate::key::ScanInto;
 use crate::raw::Cursor;
 use crate::raw::Edge;
 use crate::raw::cursor;
@@ -555,10 +556,9 @@ where
     /// ```
     pub fn prefix<'g, 'k>(
         &'g self,
-        prefix: impl Into<K::Read<'k>>,
+        prefix: impl ScanInto<K::Read<'k>>,
     ) -> iter::Shard<'g, 'k, K, V, RangeFull, Guard<'g, K, V, S>> {
-        let prefix = prefix.into();
-        let guard = self.smr.guard(Some(prefix));
+        let guard = self.smr.guard(Some(prefix.into_scan()));
         unsafe { Shard::new(guard, self.seq.raw.prefix(prefix)) }
     }
 

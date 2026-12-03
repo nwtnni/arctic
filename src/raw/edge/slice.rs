@@ -130,6 +130,12 @@ impl<T: Terminate> edge::Meta for Slice<T> {
     }
 
     #[inline]
+    fn get(self, index: Self::Len) -> Option<u8> {
+        unsafe { self.as_slice().get(index.bytes()).copied() }
+            .or_else(|| (self.is_terminate() && index == self.len_slice()).then_some(0))
+    }
+
+    #[inline]
     fn with_frozen(self, frozen: bool) -> Self {
         Self {
             raw: self.raw.map_addr(|addr| {

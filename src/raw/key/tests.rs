@@ -25,23 +25,6 @@ mod sequential {
         }
     }
 
-    /// `match_exact` (if overridden) is consistent with `match_prefix`
-    /// for arbitrary key-edge pairs.
-    fn match_exact_match_prefix<R: Read>(reader: R, edge: R::Edge) {
-        use crate::raw::edge::Meta as _;
-
-        let exact = reader.match_exact(edge);
-        let prefix = reader.match_prefix(edge);
-
-        assert!(exact.is_none_or(|exact| prefix >= exact));
-
-        if prefix >= edge.len() {
-            assert_eq!(exact, Some(edge.len()));
-        } else {
-            assert!(exact.is_none());
-        }
-    }
-
     /// `get_edge` returns an edge that is an exact match.
     fn get_edge_match<R: Read>(reader: R) {
         let max = <R::Edge as edge::Meta>::Len::MAX;
@@ -51,16 +34,13 @@ mod sequential {
             .range_inclusive()
             .map(|len| reader.prefix(len))
             .for_each(|reader| {
-                let edge = reader.get_edge(max);
+                let edge = reader.get_edge();
                 let exact = reader.match_exact(edge).unwrap();
-                let prefix = reader.match_prefix(edge);
 
                 if reader.len() >= max.into() {
                     assert_eq!(exact, max);
-                    assert_eq!(prefix, max);
                 } else {
                     assert_eq!(reader.len(), exact.into());
-                    assert!(prefix >= exact);
                 }
             })
     }
@@ -73,7 +53,7 @@ mod sequential {
         let mut partial = R::Len::ZERO;
 
         while reader.len() > R::Len::ZERO {
-            let edge = reader.get_edge(<R::Edge as edge::Meta>::Len::MAX);
+            let edge = reader.get_edge();
             partial += edge.len().into();
             reader = reader.suffix(edge.len().into());
         }
@@ -116,13 +96,6 @@ mod sequential {
                         for len in key.len().range_inclusive() {
                             super::common_prefix(key, key.prefix(len));
                         }
-                    }
-
-                    #[test]
-                    fn match_exact_match_prefix(key: $key, edge: <$convert as Key>::Edge) {
-                        let key: &<$key as Key>::Borrowed = key.borrow();
-                        let key = <$convert as Key>::Read::from(key);
-                        super::match_exact_match_prefix(key, edge)
                     }
 
                     #[test]

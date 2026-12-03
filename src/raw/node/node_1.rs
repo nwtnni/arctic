@@ -31,7 +31,7 @@ impl Node1 {
         let mut tail = NonNull::from(&head.0.edges[0]);
 
         loop {
-            let edge = reader.get_edge(<M as edge::Meta>::Len::MAX);
+            let edge = reader.get_edge();
 
             // Base case
             let Some(byte) = reader.get_byte(edge.len()) else {

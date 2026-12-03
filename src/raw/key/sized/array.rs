@@ -1,5 +1,6 @@
 //! Support for byte array keys (`[u8; N]`).
 
+use crate::key::ScanFrom;
 use crate::raw::Key;
 use crate::raw::edge;
 use crate::raw::edge::Meta as _;
@@ -60,24 +61,17 @@ impl<const N: usize> key::Split for [u8; N] {
     }
 }
 
-impl<'k, const N: usize> From<&'k [u8]> for Reader<'k, N> {
-    #[inline]
-    fn from(prefix: &'k [u8]) -> Self {
-        Reader(boxed_slice::Reader::from(prefix))
-    }
-}
-
-impl<'k, const N: usize> From<&'k str> for Reader<'k, N> {
-    #[inline]
-    fn from(prefix: &'k str) -> Self {
-        Self::from(prefix.as_bytes())
-    }
-}
-
 impl<'k, const N: usize, const M: usize> From<&'k [u8; N]> for Reader<'k, M> {
     #[inline]
     fn from(prefix: &'k [u8; N]) -> Self {
-        Self::from(prefix.as_slice())
+        Reader(boxed_slice::Reader::new_prefix(prefix.as_slice()))
+    }
+}
+
+impl<'k, const N: usize, S: AsRef<[u8]> + ?Sized> ScanFrom<&'k S> for Reader<'k, N> {
+    #[inline]
+    fn scan_from(key: &'k S) -> Self {
+        Reader(boxed_slice::Reader::new_prefix(key.as_ref()))
     }
 }
 
@@ -94,16 +88,19 @@ impl<'k, const N: usize> key::Read for Reader<'k, N> {
         self.0.len()
     }
 
-    fn get_edge(&self, len: <Self::Edge as edge::Meta>::Len) -> Self::Edge {
-        self.0.get_edge(len)
+    fn get_edge(&self) -> Self::Edge {
+        self.0.get_edge()
     }
 
     fn get_byte(&self, index: <Self::Edge as edge::Meta>::Len) -> Option<u8> {
         self.0.get_byte(index.bytes())
     }
 
-    fn match_prefix(&self, meta: Self::Edge) -> <Self::Edge as edge::Meta>::Len {
-        self.0.match_prefix(meta)
+    fn match_exact(
+        &self,
+        edge: Self::Edge,
+    ) -> Result<<Self::Edge as edge::Meta>::Len, <Self::Edge as edge::Meta>::Len> {
+        self.0.match_exact(edge)
     }
 
     fn prefix(self, end: Self::Len) -> Self {
