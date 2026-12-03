@@ -87,7 +87,7 @@ where
     V: Arbitrary + Clone + Debug + 'static,
 {
     type State = Self;
-    type Transition = Op<K, V>;
+    type Transition = Op<arctic::test::Key<K>, V>;
 
     fn init_state() -> proptest::prelude::BoxedStrategy<Self::State> {
         Just(Self {
@@ -104,23 +104,40 @@ where
     }
 
     fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
-        match transition {
-            Op::Upsert(key, value) => {
-                let key = key.resolve(&state.map);
+        let mut first = true;
+        let resolve = |key: arctic::test::Key<K>| {
+            let key = match key {
+                arctic::test::Key::Present(_) if state.map.is_empty() => K::default(),
+                arctic::test::Key::Present(index) => state
+                    .map
+                    .get_index(index.index(state.map.len()))
+                    .map(|(key, _)| key)
+                    .cloned()
+                    .unwrap(),
+                arctic::test::Key::Random(key) => key.clone(),
+            };
+
+            if first {
                 state.lower = Some(key.clone());
+                first = false;
+            } else {
+                state.upper = Some(key.clone());
+            }
+
+            key
+        };
+
+        match transition.clone().map(resolve) {
+            Op::Upsert(key, value) => {
                 state.prev = state.map.insert(key, value.clone());
             }
             Op::Update(key, value) => {
-                let key = key.resolve(&state.map);
-                state.lower = Some(key.clone());
                 state.prev = match state.map.entry(key) {
                     Entry::Occupied(mut entry) => Some(entry.insert(value.clone())),
                     Entry::Vacant(_) => None,
                 }
             }
             Op::Insert(key, value) => {
-                let key = key.resolve(&state.map);
-                state.lower = Some(key.clone());
                 state.prev = match state.map.entry(key) {
                     Entry::Vacant(entry) => {
                         entry.insert(value.clone());
@@ -130,25 +147,16 @@ where
                 }
             }
             Op::Remove(key) => {
-                let key = key.resolve(&state.map);
-                state.lower = Some(key.clone());
                 state.prev = state.map.remove(&key);
             }
             Op::Get(key) => {
-                let key = key.resolve(&state.map);
-                state.lower = Some(key.clone());
                 state.prev = state.map.get(&key).cloned();
             }
             Op::Range {
                 descend: _,
-                lower,
-                upper,
+                lower: _,
+                upper: _,
             } => {
-                let lower = lower.resolve(&state.map);
-                let upper = upper.resolve(&state.map);
-
-                state.lower = Some(lower.clone());
-                state.upper = Some(upper.clone());
                 state.prev = None;
             }
         }
@@ -180,9 +188,18 @@ where
         expected: &<Self::Reference as ReferenceStateMachine>::State,
         transition: <Self::Reference as ReferenceStateMachine>::Transition,
     ) -> Self::SystemUnderTest {
-        match transition {
-            Op::Upsert(_, value) => {
-                let key = expected.lower.clone().unwrap();
+        let mut first = true;
+        let resolve = |_: arctic::test::Key<K>| {
+            if first {
+                first = false;
+                expected.lower.clone().unwrap()
+            } else {
+                expected.upper.clone().unwrap()
+            }
+        };
+
+        match transition.map(resolve) {
+            Op::Upsert(key, value) => {
                 let upserted = state.0.upsert(K::as_insert(&key), value.clone());
                 match upserted {
                     Ok((old, new)) => {
@@ -194,57 +211,46 @@ where
 
                 assert_eq!(state.0.get(key.borrow()), Some(&value));
             }
-            Op::Update(_, value) => {
-                let key = expected.lower.clone().unwrap();
-                match state.0.update(key.borrow(), value.clone()) {
-                    Ok((old, new)) => {
-                        assert_eq!(Some(&old), expected.prev.as_ref());
-                        assert_eq!(new, &value);
-                        assert_eq!(state.0.get(key.borrow()), Some(&value));
-                    }
-                    Err(new) => {
-                        assert!(expected.prev.is_none());
-                        assert!(state.0.get(key.borrow()).is_none());
-                        assert_eq!(new, value);
-                    }
+            Op::Update(key, value) => match state.0.update(key.borrow(), value.clone()) {
+                Ok((old, new)) => {
+                    assert_eq!(Some(&old), expected.prev.as_ref());
+                    assert_eq!(new, &value);
+                    assert_eq!(state.0.get(key.borrow()), Some(&value));
                 }
-            }
-            Op::Insert(_, value) => {
-                let key = expected.lower.clone().unwrap();
-                match state.0.insert(K::as_insert(&key), value.clone()) {
-                    Ok(new) => {
-                        assert_eq!(new, &value);
-                        assert_eq!(state.0.get(key.borrow()), Some(&value));
-                    }
-                    Err((old, new)) => {
-                        assert_eq!(Some(&*old), expected.prev.as_ref());
-                        assert_eq!(new, value);
-                        let value = (*old).clone();
-                        assert_eq!(
-                            state.0.get(key.borrow()).expect("Insert previous is Some"),
-                            &value
-                        );
-                    }
+                Err(new) => {
+                    assert!(expected.prev.is_none());
+                    assert!(state.0.get(key.borrow()).is_none());
+                    assert_eq!(new, value);
                 }
-            }
-            Op::Remove(_) => {
-                let key = expected.lower.clone().unwrap();
+            },
+            Op::Insert(key, value) => match state.0.insert(K::as_insert(&key), value.clone()) {
+                Ok(new) => {
+                    assert_eq!(new, &value);
+                    assert_eq!(state.0.get(key.borrow()), Some(&value));
+                }
+                Err((old, new)) => {
+                    assert_eq!(Some(&*old), expected.prev.as_ref());
+                    assert_eq!(new, value);
+                    let value = (*old).clone();
+                    assert_eq!(
+                        state.0.get(key.borrow()).expect("Insert previous is Some"),
+                        &value
+                    );
+                }
+            },
+            Op::Remove(key) => {
                 let removed = state.0.remove(K::borrow(&key));
                 assert_eq!(removed, expected.prev);
                 assert!(state.0.get(key.borrow()).is_none());
             }
-            Op::Get(_) => {
-                let key = expected.lower.clone().unwrap();
+            Op::Get(key) => {
                 assert_eq!(state.0.get(key.borrow()), expected.prev.as_ref());
             }
             Op::Range {
                 descend,
-                lower: _,
-                upper: _,
+                mut lower,
+                mut upper,
             } => {
-                let mut lower = expected.lower.clone().unwrap();
-                let mut upper = expected.upper.clone().unwrap();
-
                 if lower > upper {
                     core::mem::swap(&mut lower, &mut upper);
                 }
@@ -345,77 +351,75 @@ where
         expected: &<Self::Reference as ReferenceStateMachine>::State,
         transition: <Self::Reference as ReferenceStateMachine>::Transition,
     ) -> Self::SystemUnderTest {
-        match transition {
-            Op::Upsert(_, value) => {
-                let key = expected.lower.clone().unwrap();
+        let mut first = true;
+        let resolve = |_: arctic::test::Key<K>| {
+            if first {
+                first = false;
+                expected.lower.clone().unwrap()
+            } else {
+                expected.upper.clone().unwrap()
+            }
+        };
+
+        match transition.map(resolve) {
+            Op::Upsert(key, value) => {
                 let upserted = state.0.upsert(K::as_insert(&key), value.clone());
                 assert_eq!(upserted.old(), expected.prev.as_ref());
                 assert_eq!(upserted.new(), &value);
                 drop(upserted);
                 assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
             }
-            Op::Update(_, value) => {
-                let key = expected.lower.clone().unwrap();
-                match state.0.update(key.borrow(), value.clone()) {
-                    Ok(updated) => {
-                        assert_eq!(
-                            updated.old(),
-                            expected.prev.as_ref().expect("Update previous is Some"),
-                        );
-                        assert_eq!(updated.new(), &value);
-                        drop(updated);
-                        assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
-                    }
-                    Err(new) => {
-                        assert_eq!(new, value);
-                        assert!(state.0.get(key.borrow()).is_none());
-                    }
+            Op::Update(key, value) => match state.0.update(key.borrow(), value.clone()) {
+                Ok(updated) => {
+                    assert_eq!(
+                        updated.old(),
+                        expected.prev.as_ref().expect("Update previous is Some"),
+                    );
+                    assert_eq!(updated.new(), &value);
+                    drop(updated);
+                    assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
                 }
-            }
-            Op::Insert(_, value) => {
-                let key = expected.lower.clone().unwrap();
-                match state.0.insert(K::as_insert(&key), value.clone()) {
-                    Ok(new) => {
-                        assert_eq!(&*new, &value);
-                        assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
-                    }
-                    Err((old, new)) => {
-                        assert_eq!(
-                            &*old,
-                            expected.prev.as_ref().expect("Insert previous is Some")
-                        );
-                        assert_eq!(new, value);
-                        let value = (*old).clone();
-                        drop(old);
-                        assert_eq!(
-                            state
-                                .0
-                                .get(key.borrow())
-                                .as_deref()
-                                .expect("Insert previous is Some"),
-                            &value
-                        );
-                    }
+                Err(new) => {
+                    assert_eq!(new, value);
+                    assert!(state.0.get(key.borrow()).is_none());
                 }
-            }
-            Op::Remove(_) => {
-                let key = expected.lower.clone().unwrap();
+            },
+            Op::Insert(key, value) => match state.0.insert(K::as_insert(&key), value.clone()) {
+                Ok(new) => {
+                    assert_eq!(&*new, &value);
+                    assert_eq!(state.0.get(key.borrow()).as_deref(), Some(&value));
+                }
+                Err((old, new)) => {
+                    assert_eq!(
+                        &*old,
+                        expected.prev.as_ref().expect("Insert previous is Some")
+                    );
+                    assert_eq!(new, value);
+                    let value = (*old).clone();
+                    drop(old);
+                    assert_eq!(
+                        state
+                            .0
+                            .get(key.borrow())
+                            .as_deref()
+                            .expect("Insert previous is Some"),
+                        &value
+                    );
+                }
+            },
+            Op::Remove(key) => {
                 let removed = state.0.remove(K::borrow(&key));
                 assert_eq!(removed.as_deref(), expected.prev.as_ref());
                 assert!(state.0.get(key.borrow()).is_none());
             }
-            Op::Get(_) => {
-                let key = expected.lower.clone().unwrap();
+            Op::Get(key) => {
                 assert_eq!(state.0.get(key.borrow()).as_deref(), expected.prev.as_ref());
             }
             Op::Range {
                 descend,
-                lower: _,
-                upper: _,
+                mut lower,
+                mut upper,
             } => {
-                let mut lower = expected.lower.clone().unwrap();
-                let mut upper = expected.upper.clone().unwrap();
-
                 if lower > upper {
                     core::mem::swap(&mut lower, &mut upper);
                 }
