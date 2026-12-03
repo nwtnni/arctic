@@ -316,7 +316,7 @@ impl<T: Terminate> proptest::arbitrary::Arbitrary for Slice<T> {
         (
             bool::arbitrary(),
             bool::arbitrary(),
-            BoxedSlice::<NonNull, [u8]>::arbitrary_with(((0..=32).into(), ())),
+            BoxedSlice::<NonNull, [u8]>::arbitrary_with((0..=32).into()),
         )
             .prop_map(|(frozen, terminate, buffer)| {
                 let len = buffer.as_bytes().len();

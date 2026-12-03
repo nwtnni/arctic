@@ -129,38 +129,6 @@ impl From<CString> for BoxedSlice<Terminated<0>, [u8]> {
     }
 }
 
-#[cfg(feature = "proptest")]
-impl<I, R> proptest::arbitrary::Arbitrary for BoxedSlice<I, R>
-where
-    I: crate::raw::key::Invariant,
-    R: ?Sized + r#unsized::slice::Raw + core::fmt::Debug,
-    Box<R>: proptest::arbitrary::Arbitrary,
-{
-    type Parameters = <Box<R> as proptest::arbitrary::Arbitrary>::Parameters;
-    type Strategy = proptest::strategy::BoxedStrategy<Self>;
-
-    fn arbitrary_with(args: Self::Parameters) -> Self::Strategy {
-        use proptest::strategy::Strategy as _;
-
-        <Box<R>>::arbitrary_with(args)
-            .prop_filter_map("Invariant violated", |boxed_slice| {
-                Self::new(boxed_slice).ok()
-            })
-            .boxed()
-    }
-}
-
-#[cfg(feature = "proptest")]
-impl rand::distr::Distribution<BoxedSlice<r#unsized::NonNull, str>>
-    for rand::distr::StandardUniform
-{
-    fn sample<R: rand::Rng + ?Sized>(&self, rng: &mut R) -> BoxedSlice<r#unsized::NonNull, str> {
-        let uniform = rand::distr::Uniform::new_inclusive(1 as char, char::MAX).unwrap();
-        let string = rand::distr::SampleString::sample_string(&uniform, rng, 32);
-        unsafe { BoxedSlice::new_unchecked(string.into_boxed_str()) }
-    }
-}
-
 impl<I, R> Key for BoxedSlice<I, R>
 where
     I: r#unsized::Invariant,
@@ -429,5 +397,144 @@ impl<'k, T: Terminate> key::Write<Reader<'k, T>> for Writer {
         self.0.push(node);
         self.0.extend(edge);
         Byte::new(self.0.len())
+    }
+}
+
+#[cfg(feature = "proptest")]
+pub(crate) mod proptest {
+    use proptest::arbitrary::Arbitrary;
+    use proptest::collection::SizeRange;
+    use proptest::collection::vec;
+    use proptest::prelude::Strategy;
+    use proptest::prop_oneof;
+    use proptest::strategy::BoxedStrategy;
+    use proptest::test_runner::TestRng;
+    use rand::distr::Distribution;
+    use rand::distr::SampleString;
+    use rand::distr::StandardUniform;
+    use rand::distr::Uniform;
+
+    use crate::key::BoxedSlice;
+    use crate::key::NonNull;
+    use crate::key::Terminated;
+
+    impl Arbitrary for BoxedSlice<NonNull, [u8]> {
+        type Parameters = SizeRange;
+        type Strategy = BoxedStrategy<Self>;
+
+        fn arbitrary_with(len: Self::Parameters) -> Self::Strategy {
+            perturb::<0, false>(vec(1..=u8::MAX, len.clone()), len)
+                .prop_map(Vec::into_boxed_slice)
+                .prop_map(|boxed_slice| unsafe { Self::new_unchecked(boxed_slice) })
+                .boxed()
+        }
+    }
+
+    impl<const TERMINATOR: u8> Arbitrary for BoxedSlice<Terminated<TERMINATOR>, [u8]> {
+        type Parameters = SizeRange;
+        type Strategy = BoxedStrategy<Self>;
+
+        fn arbitrary_with(len: Self::Parameters) -> Self::Strategy {
+            let len = len.start()..=len.end_incl().checked_sub(1).expect("Length must be > 1");
+            perturb::<TERMINATOR, false>(vec(0..=u8::MAX, len.clone()), len.into())
+                .prop_map(|mut vec| {
+                    vec.push(TERMINATOR);
+                    vec
+                })
+                .prop_map(Vec::into_boxed_slice)
+                .prop_map(|boxed_slice| unsafe { Self::new_unchecked(boxed_slice) })
+                .boxed()
+        }
+    }
+
+    // 0x21
+    const ASCII_LOWER: u8 = b'!';
+    // 0x7E
+    const ASCII_UPPER: u8 = b'~';
+
+    impl Arbitrary for BoxedSlice<NonNull, str> {
+        type Parameters = SizeRange;
+        type Strategy = BoxedStrategy<Self>;
+
+        fn arbitrary_with(len: Self::Parameters) -> Self::Strategy {
+            perturb::<0, true>(vec(ASCII_LOWER..=ASCII_UPPER, len.clone()), len)
+                .prop_map(|vec| String::from_utf8(vec).unwrap())
+                .prop_map(String::into_boxed_str)
+                .prop_map(|boxed_str| unsafe { Self::new_unchecked(boxed_str) })
+                .boxed()
+        }
+    }
+
+    impl<const TERMINATOR: u8> Arbitrary for BoxedSlice<Terminated<TERMINATOR>, str> {
+        type Parameters = SizeRange;
+        type Strategy = BoxedStrategy<Self>;
+
+        fn arbitrary_with(len: Self::Parameters) -> Self::Strategy {
+            assert!(
+                TERMINATOR >= ASCII_LOWER && TERMINATOR <= ASCII_UPPER,
+                "Terminator {TERMINATOR:#x} must be in ASCII printable range {ASCII_LOWER:#x}-{ASCII_UPPER:#x}"
+            );
+
+            let len = len.start()..=len.end_incl().checked_sub(1).expect("Length must be > 1");
+
+            perturb::<TERMINATOR, true>(
+                vec(
+                    prop_oneof![
+                        (TERMINATOR - ASCII_LOWER) as u32 => ASCII_LOWER..=TERMINATOR,
+                        (ASCII_UPPER - TERMINATOR) as u32 => TERMINATOR + 1..=ASCII_UPPER
+                    ],
+                    len.clone(),
+                ),
+                len.into(),
+            )
+            .prop_map(|mut vec| {
+                vec.push(TERMINATOR);
+                vec
+            })
+            .prop_map(|vec| String::from_utf8(vec).unwrap())
+            .prop_map(String::into_boxed_str)
+            .prop_map(|boxed_str| unsafe { Self::new_unchecked(boxed_str) })
+            .boxed()
+        }
+    }
+
+    fn perturb<const RESERVE: u8, const STR: bool>(
+        vec: impl Strategy<Value = Vec<u8>>,
+        len: SizeRange,
+    ) -> impl Strategy<Value = Vec<u8>> {
+        use proptest::prelude::Rng as _;
+
+        let random = |mut rng: TestRng| loop {
+            match if STR {
+                rng.random_range(ASCII_LOWER..=ASCII_UPPER)
+            } else {
+                rng.random()
+            } {
+                byte if byte == RESERVE => continue,
+                byte => break byte,
+            }
+        };
+
+        vec.prop_perturb(move |mut vec, mut rng| {
+            match rng.random_range(0..4) {
+                1 if vec.len() < len.end_incl() => vec.push(random(rng)),
+                2 if vec.len() > len.start() => drop(vec.pop()),
+                3 if let Some(last) = vec.last_mut()
+                    && (!STR || last.is_ascii()) =>
+                {
+                    *last = random(rng)
+                }
+                _ => (),
+            }
+            vec
+        })
+    }
+
+    impl Distribution<BoxedSlice<NonNull, str>> for StandardUniform {
+        fn sample<R: rand::Rng + ?Sized>(&self, rng: &mut R) -> BoxedSlice<NonNull, str> {
+            let uniform = Uniform::new_inclusive(1 as char, char::MAX).unwrap();
+            let string = SampleString::sample_string(&uniform, rng, 32);
+            unsafe { BoxedSlice::new_unchecked(string.into_boxed_str()) }
+        }
     }
 }

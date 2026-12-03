@@ -70,7 +70,19 @@ mod sequential {
     impl_suite!(u128, u128);
     impl_suite!(array_27, [u8; 27]);
     impl_suite!(
+        boxed_slice_non_null,
+        crate::key::BoxedSlice<crate::key::NonNull>
+    );
+    impl_suite!(
+        boxed_slice_terminated_1,
+        crate::key::BoxedSlice<crate::key::Terminated<1>>
+    );
+    impl_suite!(
         boxed_str_non_null,
         crate::key::BoxedStr<crate::key::NonNull>
+    );
+    impl_suite!(
+        boxed_str_terminated_newline,
+        crate::key::BoxedStr<crate::key::Terminated<b'!'>>
     );
 }
