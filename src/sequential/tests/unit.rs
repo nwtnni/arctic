@@ -5,6 +5,11 @@ use std::rc::Rc;
 use crate::Order;
 use crate::SequentialMap;
 use crate::SequentialSet;
+use crate::key::BoxedSlice;
+use crate::key::BoxedStr;
+use crate::key::NonNull;
+use crate::key::Slice;
+use crate::key::Str;
 
 #[test]
 fn indirect_values_mut() {
@@ -125,6 +130,152 @@ fn turso_range_24230c111c599daff93a7abc11c5c72b33d0ebfd() {
     let prefix = map.range(turso_row_id(5)..=turso_row_id(i64::MAX));
     let values = prefix.values(Order::Ascend).copied().collect::<Vec<_>>();
     assert_eq!(values, (5..10).collect::<Vec<u64>>());
+}
+
+#[test]
+fn range_to_inclusive_u16() {
+    let mut map = SequentialMap::<u16, u64>::new();
+    map.insert(0x00_00, 0).unwrap();
+    map.insert(0x00_01, 0).unwrap();
+    assert_eq!(map.range(..=&[0x00]).entries(Order::Ascend).count(), 0);
+    assert_eq!(
+        map.range(..=&[0x00, 0x00]).entries(Order::Ascend).count(),
+        1,
+    );
+}
+
+#[test]
+fn range_to_inclusive_boxed_slice_non_null() {
+    let mut map = SequentialMap::<BoxedSlice<NonNull>, u64>::new();
+    map.insert(Slice::new([1, 1].as_slice()).unwrap(), 0)
+        .unwrap();
+    map.insert(Slice::new([1, 2].as_slice()).unwrap(), 0)
+        .unwrap();
+
+    assert_eq!(map.range(..=&[0x01]).entries(Order::Ascend).count(), 0);
+    assert_eq!(
+        map.range(..=&[0x01, 0x01]).entries(Order::Ascend).count(),
+        1,
+    );
+    assert_eq!(
+        map.range(..=&[0x01, 0x01, 0x00])
+            .entries(Order::Ascend)
+            .count(),
+        1,
+    );
+}
+
+#[test]
+fn range_to_inclusive_slice_non_null() {
+    let mut map = SequentialMap::<&Slice<NonNull>, u64>::new();
+    let a = Slice::<NonNull>::new([1, 1].as_slice()).unwrap();
+    let b = Slice::<NonNull>::new([1, 2].as_slice()).unwrap();
+    map.insert(a, 0).unwrap();
+    map.insert(b, 0).unwrap();
+
+    assert_eq!(map.range(..=&[0x01]).entries(Order::Ascend).count(), 0);
+    assert_eq!(
+        map.range(..=&[0x01, 0x01]).entries(Order::Ascend).count(),
+        1,
+    );
+    assert_eq!(
+        map.range(..=&[0x01, 0x01, 0x00])
+            .entries(Order::Ascend)
+            .count(),
+        1,
+    );
+}
+
+#[test]
+fn range_from_u32() {
+    let mut map = SequentialMap::<u32, u64>::new();
+    map.insert(0x00_00_00_00, 0).unwrap();
+    map.insert(0x00_00_00_01, 0).unwrap();
+
+    assert_eq!(
+        map.range(&[0x00, 0x00, 0x00]..)
+            .entries(Order::Ascend)
+            .count(),
+        2,
+    );
+    assert_eq!(
+        map.range(&[0x00, 0x00, 0x00, 0x00]..)
+            .entries(Order::Ascend)
+            .count(),
+        1,
+    );
+}
+
+#[test]
+fn range_from_boxed_str_non_null() {
+    let mut map = SequentialMap::<BoxedStr<NonNull>, u64>::new();
+    map.insert(Str::new("aa").unwrap(), 0).unwrap();
+    map.insert(Str::new("ab").unwrap(), 0).unwrap();
+
+    assert_eq!(map.range("a"..).entries(Order::Ascend).count(), 2);
+    assert_eq!(map.range("aa"..).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.range("aaa"..).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.range("aa\0"..).entries(Order::Ascend).count(), 1);
+}
+
+#[test]
+fn range_from_str_non_null() {
+    let mut map = SequentialMap::<&Str<NonNull>, u64>::new();
+    map.insert(Str::<NonNull>::new("aa").unwrap(), 0).unwrap();
+    map.insert(Str::<NonNull>::new("ab").unwrap(), 0).unwrap();
+
+    assert_eq!(map.range("a"..).entries(Order::Ascend).count(), 2);
+    assert_eq!(map.range("aa"..).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.range("aaa"..).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.range("aa\0"..).entries(Order::Ascend).count(), 1);
+}
+
+#[test]
+fn prefix_u32() {
+    let mut map = SequentialMap::<u32, u64>::new();
+    map.insert(0x00_00_00_01, 0).unwrap();
+    map.insert(0x00_00_00_02, 0).unwrap();
+
+    assert_eq!(map.prefix(&[0, 0, 0]).entries(Order::Ascend).count(), 2);
+    assert_eq!(map.prefix(&[0, 0, 0, 1]).entries(Order::Ascend).count(), 1);
+}
+
+#[test]
+fn prefix_boxed_slice_non_null() {
+    let mut map = SequentialMap::<BoxedSlice<NonNull>, u64>::new();
+    map.insert(Slice::new([].as_slice()).unwrap(), 0).unwrap();
+    map.insert(Slice::new([1].as_slice()).unwrap(), 0).unwrap();
+    map.insert(Slice::new([1, 1].as_slice()).unwrap(), 0)
+        .unwrap();
+
+    assert_eq!(map.prefix(&[]).entries(Order::Ascend).count(), 3);
+    assert_eq!(map.prefix(&[0]).entries(Order::Ascend).count(), 0);
+
+    assert_eq!(map.prefix(&[1]).entries(Order::Ascend).count(), 2);
+    assert_eq!(map.prefix(&[1, 0]).entries(Order::Ascend).count(), 0);
+
+    assert_eq!(map.prefix(&[1, 1]).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.prefix(&[1, 1, 0]).entries(Order::Ascend).count(), 0);
+}
+
+#[test]
+fn prefix_slice_non_null() {
+    let mut map = SequentialMap::<&Slice<NonNull>, u64>::new();
+    map.insert(Slice::<NonNull>::new([].as_slice()).unwrap(), 0)
+        .unwrap();
+    map.insert(Slice::<NonNull>::new([1].as_slice()).unwrap(), 0)
+        .unwrap();
+    map.insert(Slice::<NonNull>::new([1, 1].as_slice()).unwrap(), 0)
+        .unwrap();
+
+    assert_eq!(map.prefix(&[]).entries(Order::Ascend).count(), 3);
+    assert_eq!(map.prefix(&[0]).entries(Order::Ascend).count(), 0);
+
+    assert_eq!(map.prefix(&[1]).entries(Order::Ascend).count(), 2);
+    assert_eq!(map.prefix(&[1, 0]).entries(Order::Ascend).count(), 0);
+
+    assert_eq!(map.prefix(&[1, 1]).entries(Order::Ascend).count(), 1);
+    assert_eq!(map.prefix(&[1, 1, 0]).entries(Order::Ascend).count(), 0);
 }
 
 #[test]
