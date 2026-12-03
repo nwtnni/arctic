@@ -160,7 +160,7 @@ impl<const MAX: usize> SubAssign for Byte<MAX> {
 pub struct Bit<const MAX: u8>(u8);
 
 impl<const MAX: u8> Bit<MAX> {
-    const MASK: u8 = 0b11_1000;
+    const MASK: u8 = !0b111;
 
     #[inline]
     pub(crate) const fn new_const<const LEN: u8>() -> Self {
