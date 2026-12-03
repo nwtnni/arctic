@@ -221,12 +221,6 @@ impl<K: Key, V: Value, S: Smr<K, V>> Map<K, V, S> {
     pub fn smr(&self) -> &S {
         &self.smr
     }
-
-    /// Get a mutable reference to the underlying safe memory reclamation state.
-    #[inline]
-    pub fn smr_mut(&mut self) -> &mut S {
-        &mut self.smr
-    }
 }
 
 /// # Point operations
