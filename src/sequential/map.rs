@@ -393,7 +393,7 @@ where
 
     /// Get an immutable reference to the subtree of keys beginning with `prefix`.
     #[inline]
-    pub fn prefix<'k>(&self, prefix: K::Read<'k>) -> Shard<'_, 'k, K, V, RangeFull> {
+    pub fn prefix<'k>(&self, prefix: impl Into<K::Read<'k>>) -> Shard<'_, 'k, K, V, RangeFull> {
         unsafe { Shard::new(self.raw.prefix(prefix)) }
     }
 
