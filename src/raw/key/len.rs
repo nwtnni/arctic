@@ -133,7 +133,7 @@ impl<const MAX: usize> Add for Byte<MAX> {
     #[inline]
     fn add(self, rhs: Self) -> Self::Output {
         let value = Self(self.0 + rhs.0);
-        validate!(value <= Self::MAX);
+        validate!(value <= Self::MAX, "value={}, max={}", value.0, Self::MAX.0);
         value
     }
 }

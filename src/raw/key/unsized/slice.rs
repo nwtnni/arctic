@@ -269,11 +269,11 @@ impl<T: Terminate> key::Read for Reader<'_, T> {
     }
 
     fn match_prefix(&self, meta: edge::Slice<T>) -> <Self::Edge as edge::Meta>::Len {
-        let index = Byte::new(r#unsized::common_prefix(self.0.as_slice(), unsafe {
+        let len = Byte::new(r#unsized::common_prefix(self.0.as_slice(), unsafe {
             meta.as_slice()
         }));
 
-        unsafe { Byte::new_unchecked(index.bytes()) }
+        unsafe { Byte::new_unchecked(len.bytes()) }
     }
 
     #[inline]
@@ -301,17 +301,16 @@ pub struct Writer<I: r#unsized::Invariant> {
 
 impl<I: r#unsized::Invariant> Writer<I> {
     unsafe fn as_slice_unchecked<'a, R: ?Sized>(&self) -> &'a Slice<I, R> {
-        let len_total = self.len.bytes();
-        let len_suffix = self.last.len().bytes();
+        let len_total = self.len.bytes() - <I::Terminate as Terminate>::TRUE.get() as usize;
+        let len_suffix = self.last.len_slice().bytes();
 
         validate!(len_total >= len_suffix);
 
-        let len_terminate = <I::Terminate as Terminate>::TRUE.get() as usize;
         let raw = unsafe {
             core::slice::from_raw_parts(
                 // NOTE: requires provenance of original slice
                 self.last.as_ptr().byte_sub(len_total - len_suffix),
-                len_total - len_terminate,
+                len_total,
             )
         };
         unsafe { Slice::<I, R>::new_unchecked(core::mem::transmute_copy::<&[u8], &R>(&raw)) }
@@ -326,8 +325,20 @@ impl<I: r#unsized::Invariant> key::Write<Reader<'_, I::Terminate>> for Writer<I>
         (Writer { last: edge, len }, len)
     }
 
-    fn replace(&mut self, start: Self::Len, _: u8, edge: edge::Slice<I::Terminate>) -> Self::Len {
+    fn replace(
+        &mut self,
+        start: Self::Len,
+        byte: u8,
+        edge: edge::Slice<I::Terminate>,
+    ) -> Self::Len {
         validate!(start <= self.len);
+        validate!(
+            !edge.is_value()
+                || (I::Terminate::is_terminator(byte)
+                    && Self::Len::from(edge.len()) == Self::Len::ZERO
+                    && !edge.is_terminate())
+                || edge.is_terminate()
+        );
         self.len = start + Byte::BYTE + edge.len().into();
         self.last = edge;
         self.len

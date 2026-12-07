@@ -41,8 +41,6 @@ impl<T: Terminate> Slice<T> {
 
     #[inline]
     pub(crate) fn new(ptr: NonNull<u8>, len: Byte) -> Self {
-        validate!(len < Byte::MAX);
-
         Self {
             raw: ptr.as_ptr().map_addr(|addr| {
                 validate_eq!(addr & !Self::MASK_PTR, 0);
@@ -59,6 +57,9 @@ impl<T: Terminate> Slice<T> {
 
     #[inline]
     pub(crate) fn with_terminate(self, terminate: T) -> Self {
+        // Check bounds on `self.len` with terminator
+        validate!(self.len() < Byte::MAX || !terminate.get());
+
         Self {
             raw: self.raw.map_addr(|addr| {
                 if terminate.get() {
@@ -73,11 +74,12 @@ impl<T: Terminate> Slice<T> {
 
     #[inline]
     pub(crate) unsafe fn as_slice(&self) -> &[u8] {
-        if self.raw.is_null() {
+        let ptr = self.raw.map_addr(|addr| addr & Self::MASK_PTR);
+
+        if ptr.is_null() {
             return EMPTY;
         }
 
-        let ptr = self.raw.map_addr(|addr| addr & Self::MASK_PTR);
         let len = self.len_slice();
         unsafe { core::slice::from_raw_parts(ptr, len.bytes()) }
     }
@@ -173,17 +175,22 @@ impl<T: Terminate> edge::Meta for Slice<T> {
         validate!(!self.is_value());
         validate!(!self.is_terminate());
 
+        // If we're compressing a terminator byte, then
+        // the child must be an empty edge without a terminator
+        validate!(
+            !T::is_terminator(byte)
+                || (child.is_value() && child.len() == Self::Len::ZERO && !child.is_terminate())
+        );
+
         let len_parent = self.len_slice();
         let len_byte = Byte::from(!T::is_terminator(byte));
         let len_child = child.len_slice();
         let len_total = Byte::try_add(len_parent, len_byte, len_child)?;
 
-        // If we're compressing a terminator byte, then
-        // the child must be an empty edge without a terminator
-        validate!(
-            len_byte == Byte::BYTE
-                || !child.is_terminate() && len_child == Byte::ZERO && child.is_value()
-        );
+        let terminate = T::new(child.is_terminate() || T::is_terminator(byte)).get();
+        if len_total == Byte::MAX && terminate {
+            return None;
+        }
 
         Some(Slice {
             raw: unsafe {
@@ -193,19 +200,9 @@ impl<T: Terminate> edge::Meta for Slice<T> {
                     .byte_sub((len_parent + len_byte).bytes())
             }
             .map_addr(|addr| {
-                let len = len_total.bytes() << Self::SHIFT_LEN;
-                let terminate = if T::new(len_byte == Byte::ZERO).get() {
-                    Self::MASK_TERMINATE
-                } else {
-                    0
-                };
-
-                addr & (Self::MASK_PTR
-                    | Self::MASK_VALUE
-                    | Self::MASK_FROZEN
-                    | Self::MASK_TERMINATE)
-                    | len
-                    | terminate
+                addr & (Self::MASK_PTR | Self::MASK_VALUE | Self::MASK_FROZEN)
+                    | (len_total.bytes() << Self::SHIFT_LEN)
+                    | if terminate { Self::MASK_TERMINATE } else { 0 }
             }),
             terminate: PhantomData,
         })
@@ -318,17 +315,26 @@ impl<T: Terminate> proptest::arbitrary::Arbitrary for Slice<T> {
     type Strategy = proptest::strategy::BoxedStrategy<Self>;
 
     fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Just;
         use proptest::strategy::Strategy as _;
 
         use crate::raw::key::BoxedSlice;
+        use crate::raw::key::Len as _;
         use crate::raw::key::NonNull;
 
         (
             bool::arbitrary(),
-            bool::arbitrary(),
-            BoxedSlice::<NonNull, [u8]>::arbitrary_with((0..=32).into()),
+            BoxedSlice::<NonNull, [u8]>::arbitrary_with((0..=Byte::MAX.bytes()).into())
+                .prop_flat_map(|buffer| {
+                    let terminate = if buffer.as_bytes().len() == Byte::MAX.bytes() {
+                        Just(false).boxed()
+                    } else {
+                        bool::arbitrary().boxed()
+                    };
+                    (Just(buffer), terminate)
+                }),
         )
-            .prop_map(|(frozen, terminate, buffer)| {
+            .prop_map(|(frozen, (buffer, terminate))| {
                 let len = buffer.as_bytes().len();
                 let ptr = core::ptr::NonNull::from(
                     // HACK: need static lifetime
