@@ -11,6 +11,103 @@ use proptest::prop_oneof;
 use proptest::strategy::BoxedStrategy;
 use proptest::strategy::Just;
 
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub struct Map<K, V>
+where
+    K: Ord,
+{
+    pub(crate) map: indexset::BTreeMap<K, V>,
+    pub(crate) lower: Option<K>,
+    pub(crate) upper: Option<K>,
+    pub(crate) prev: Option<V>,
+}
+
+#[cfg(test)]
+impl<K, V> proptest_state_machine::ReferenceStateMachine for Map<K, V>
+where
+    K: Arbitrary + Clone + Debug + Default + Ord + 'static,
+    V: Arbitrary + Clone + Debug + 'static,
+{
+    type State = Self;
+    type Transition = Op<Key<K>, V>;
+
+    fn init_state() -> BoxedStrategy<Self::State> {
+        Just(Self {
+            map: indexset::BTreeMap::new(),
+            lower: None,
+            upper: None,
+            prev: None,
+        })
+        .boxed()
+    }
+
+    fn transitions(_: &Self::State) -> BoxedStrategy<Self::Transition> {
+        any::<Op<_, _>>()
+    }
+
+    fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
+        let mut first = true;
+        let resolve = |key: Key<K>| {
+            let key = match key {
+                Key::Present(_) if state.map.is_empty() => K::default(),
+                Key::Present(index) => state
+                    .map
+                    .get_index(index.index(state.map.len()))
+                    .map(|(key, _)| key)
+                    .cloned()
+                    .unwrap(),
+                Key::Random(key) => key.clone(),
+            };
+
+            if first {
+                state.lower = Some(key.clone());
+                first = false;
+            } else {
+                state.upper = Some(key.clone());
+            }
+
+            key
+        };
+
+        match transition.clone().map(resolve) {
+            Op::Upsert(key, value) => {
+                state.prev = state.map.insert(key, value.clone());
+            }
+            Op::Update(key, value) => {
+                state.prev = match state.map.entry(key) {
+                    indexset::Entry::Occupied(mut entry) => Some(entry.insert(value.clone())),
+                    indexset::Entry::Vacant(_) => None,
+                }
+            }
+            Op::Insert(key, value) => {
+                state.prev = match state.map.entry(key) {
+                    indexset::Entry::Vacant(entry) => {
+                        entry.insert(value.clone());
+                        None
+                    }
+                    indexset::Entry::Occupied(entry) => Some(entry.get().clone()),
+                }
+            }
+            Op::Remove(key) => {
+                state.prev = state.map.remove(&key);
+            }
+            Op::Get(key) => {
+                state.prev = state.map.get(&key).cloned();
+            }
+            Op::Range {
+                descend: _,
+                lower: _,
+                upper: _,
+            } => {
+                state.prev = None;
+            }
+        }
+
+        state
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Op<K, V> {
     Get(K),

@@ -55,6 +55,15 @@ where
     }
 }
 
+impl<const TERMINATOR: u8> Default for BoxedSlice<key::Terminated<TERMINATOR>, [u8]> {
+    fn default() -> Self {
+        Self {
+            invariant: PhantomData,
+            raw: Box::from([TERMINATOR].as_slice()),
+        }
+    }
+}
+
 impl<I, R> BoxedSlice<I, R>
 where
     I: r#unsized::Invariant,

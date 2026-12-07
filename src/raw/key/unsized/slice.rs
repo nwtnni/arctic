@@ -76,7 +76,7 @@ impl<I, R: ?Sized> Slice<I, R> {
         &self.raw
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "proptest"))]
     pub(crate) unsafe fn extend_lifetime_test_only(&self) -> &'static Slice<I, R> {
         unsafe { core::mem::transmute::<&Slice<I, R>, &'static Slice<I, R>>(self) }
     }
