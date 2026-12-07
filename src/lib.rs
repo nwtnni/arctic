@@ -102,7 +102,8 @@
 //! `state_machine` test. There is some preliminary work on writing
 //! [shuttle](https://github.com/awslabs/shuttle)-based tests.
 //!
-//! The entire test suite can be run with `cargo test --release --features proptest,rand,validate`.
+//! The entire test suite can be run with `cargo test --release --features proptest`
+//! and `cargo test --release --features shuttle`.
 //!
 //! # Feature flags
 //!
