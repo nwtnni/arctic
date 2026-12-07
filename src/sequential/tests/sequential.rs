@@ -1,7 +1,9 @@
+use core::assert_matches;
 use core::borrow::Borrow as _;
 use core::convert::Infallible;
 use core::fmt::Debug;
 use core::ops::ControlFlow;
+use std::borrow::Cow;
 
 use proptest::prelude::Arbitrary;
 use proptest_state_machine::ReferenceStateMachine;
@@ -15,8 +17,128 @@ use crate::concurrent::Value;
 use crate::key::BoxedSlice;
 use crate::key::BoxedStr;
 use crate::key::NonNull;
+use crate::key::ScanFrom;
+use crate::key::Slice;
 use crate::key::Terminated;
 use crate::test::Op;
+
+fn range_slice<'a, K, V>(
+    entries: Vec<(K, V)>,
+    mut lower: &'a [u8],
+    mut upper: &'a [u8],
+    descend: bool,
+) where
+    K: Key + Clone + Ord + ToBytes,
+    for<'k> K::Read<'k>: ScanFrom<&'k [u8]>,
+    K::Borrowed: Debug + ToBytes,
+    V: Value + Clone + Ord + Debug,
+{
+    if lower > upper {
+        core::mem::swap(&mut lower, &mut upper);
+    }
+
+    let actual = entries
+        .iter()
+        .map(|(key, value)| (key.as_insert(), value.clone()))
+        .collect::<SequentialMap<K, _>>();
+
+    let expected = entries
+        .iter()
+        .map(|(key, value)| (key.to_bytes(), value.clone()))
+        .collect::<indexset::BTreeMap<_, _>>();
+
+    let actual = actual.range(lower..=upper).entries(if descend {
+        Order::Descend
+    } else {
+        Order::Ascend
+    });
+    let expected = expected.range::<Cow<[u8]>, _>(Cow::Borrowed(lower)..=Cow::Borrowed(upper));
+    let mut expected = if descend {
+        Box::new(expected.rev()) as Box<dyn Iterator<Item = (&Cow<[u8]>, &V)>>
+    } else {
+        Box::new(expected) as Box<dyn Iterator<Item = _>>
+    };
+
+    actual.try_fold((), |(), (key_actual, value_actual)| {
+        let key_actual: &K::Borrowed = key_actual.borrow();
+        let (key_expected, value_expected) = expected
+            .next()
+            .unwrap_or_else(|| panic!("actual key: {key_actual:x?}, expected key: None",));
+        assert_eq!(
+            key_actual.to_bytes(),
+            *key_expected,
+            "actual key: {key_actual:x?}, expected key: {key_expected:x?}",
+        );
+        assert_eq!(
+            value_actual, value_expected,
+            "actual value: {value_actual:x?}, expected value: {value_expected:x?}",
+        );
+        ControlFlow::<Infallible>::Continue(())
+    });
+
+    assert_matches!(expected.next(), None, "actual key: None");
+}
+
+macro_rules! impl_suite {
+    ($module:ident, $owned:ty, $key:ty, $value:ty, $convert:expr) => {
+        mod $module {
+            #[allow(unused)]
+            use proptest::strategy::Strategy as _;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config::with_cases(100_000))]
+
+                #[test]
+                fn range_slice(entries: Vec<($owned, $value)>, lower: Vec<u8>, upper: Vec<u8>, descend: bool) {
+                    let entries = entries.iter().map(|(key, value)| {
+                        let key = $convert(key);
+                        (key, value.clone())
+                    }).collect::<Vec<_>>();
+                    super::range_slice(entries, &lower, &upper, descend)
+                }
+            }
+        }
+    };
+}
+
+impl_suite!(
+    boxed_slice_non_null_u64,
+    crate::key::BoxedSlice<crate::key::NonNull>,
+    crate::key::BoxedSlice<crate::key::NonNull>,
+    u64,
+    |key: &crate::key::BoxedSlice<crate::key::NonNull>| key.clone()
+);
+impl_suite!(
+    slice_non_null_u64,
+    crate::key::BoxedSlice<crate::key::NonNull>,
+    &crate::key::Slice<crate::key::NonNull>,
+    u64,
+    |key: &crate::key::BoxedSlice<crate::key::NonNull>| unsafe {
+        key.as_slice().extend_lifetime_test_only()
+    }
+);
+
+trait ToBytes {
+    fn to_bytes<'k>(&'k self) -> Cow<'k, [u8]>;
+}
+
+impl ToBytes for BoxedSlice<NonNull> {
+    fn to_bytes<'k>(&'k self) -> Cow<'k, [u8]> {
+        Cow::Borrowed(self.as_raw())
+    }
+}
+
+impl ToBytes for Slice<NonNull> {
+    fn to_bytes<'k>(&'k self) -> Cow<'k, [u8]> {
+        Cow::Borrowed(self.as_raw())
+    }
+}
+
+impl<T: ToBytes + ?Sized> ToBytes for &'_ T {
+    fn to_bytes<'k>(&'k self) -> Cow<'k, [u8]> {
+        (*self).to_bytes()
+    }
+}
 
 type BoxedStrNonNull = BoxedStr<NonNull>;
 type BoxedSliceTerminatedW = BoxedSlice<Terminated<b'W'>>;
