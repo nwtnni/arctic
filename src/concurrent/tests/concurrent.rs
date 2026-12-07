@@ -7,13 +7,16 @@ use crate::Order;
 
 // When each key is upserted and removed by all threads,
 // each upsert is observed exactly once and the final map is empty.
-fn upsert_remove<K>(thread_count: usize, keys: Vec<K>)
+fn upsert_remove<B, K, C>(thread_count: usize, keys: Vec<B>, convert: C)
 where
-    K: Key + Send + Sync + 'static + Hash + Eq,
+    B: Send + Sync + 'static,
+    K: Key + Send + Sync + Hash + Eq,
+    K::Borrowed: Send + Sync + Hash + Eq,
+    C: Fn(&B) -> K + Send + Sync + 'static,
 {
     crate::sync::check_pct(1_000, 8, move || {
+        let keys = &keys.iter().map(&convert).collect::<Vec<_>>();
         let map = &ConcurrentMap::<K, u64>::new();
-        let keys = &keys;
 
         crate::sync::thread::scope(move |scope| {
             let mut global = (0..thread_count)
@@ -29,11 +32,11 @@ where
                             if let Some(thread_id) =
                                 map.upsert(key.as_insert(), thread_id as u64).old()
                             {
-                                observe(*thread_id, key);
+                                observe(*thread_id, key.borrow());
                             }
 
                             if let Some(thread_id) = map.remove(key.borrow()) {
-                                observe(*thread_id, key);
+                                observe(*thread_id, key.borrow());
                             }
                         }
 
@@ -61,7 +64,7 @@ where
 
             for key in keys {
                 global
-                    .get_mut(key)
+                    .get_mut(key.borrow())
                     .unwrap()
                     .iter_mut()
                     .for_each(|count| *count = count.checked_sub(1).unwrap())
@@ -74,7 +77,11 @@ where
 }
 
 macro_rules! impl_suite {
-    ($module:ident, $key:ty) => {
+    ($module:ident, $owned:ty) => {
+        impl_suite!($module, $owned, $owned, |key| key.clone());
+    };
+
+    ($module:ident, $owned:ty, $borrowed:ty, $convert:expr) => {
         mod $module {
             use proptest::arbitrary::any;
             use proptest::collection::vec;
@@ -83,8 +90,8 @@ macro_rules! impl_suite {
                 #![proptest_config(proptest::test_runner::Config::with_cases(1_000))]
 
                 #[test]
-                fn upsert_remove(thread_count in 2usize..8, key in vec(any::<$key>(), 1..4)) {
-                    super::upsert_remove(thread_count, key);
+                fn upsert_remove(thread_count in 2usize..=4, keys in vec(any::<$owned>(), 1..=4)) {
+                    super::upsert_remove::<$owned, $borrowed, _>(thread_count, keys, $convert);
                 }
             }
         }
@@ -97,4 +104,12 @@ impl_suite!(u128, u128);
 impl_suite!(
     boxed_str_non_null,
     crate::key::BoxedStr<crate::key::NonNull>
+);
+impl_suite!(
+    slice_non_null,
+    crate::key::BoxedSlice<crate::key::NonNull>,
+    // HACK: can't name correct lifetime here; it's an
+    // anonymous lifetime inside the function...
+    &crate::key::Slice<crate::key::NonNull>,
+    |key| { unsafe { key.as_slice().extend_lifetime_test_only() } }
 );

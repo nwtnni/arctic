@@ -75,6 +75,11 @@ impl<I, R: ?Sized> Slice<I, R> {
     pub const fn as_raw(&self) -> &R {
         &self.raw
     }
+
+    #[cfg(test)]
+    pub(crate) unsafe fn extend_lifetime_test_only(&self) -> &'static Slice<I, R> {
+        unsafe { core::mem::transmute::<&Slice<I, R>, &'static Slice<I, R>>(self) }
+    }
 }
 
 impl<I> Slice<I, str> {
