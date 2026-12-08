@@ -64,5 +64,9 @@ proptest-state-machine = "0.6.0"
 name = "sequential"
 harness = false
 
+[[bench]]
+name = "sort"
+harness = false
+
 [profile.release]
 debug = true
