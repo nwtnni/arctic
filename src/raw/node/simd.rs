@@ -63,6 +63,82 @@ fn max_15_fallback<U: node::Upper>(keys: u128, len: u8, upper: U) -> Option<KeyI
 /// https://github.com/Geolm/simd_bitonic
 /// https://hal.inria.fr/hal-01512970v1/document
 #[inline(always)]
+#[cfg_attr(not(all(test, feature = "proptest")), expect(dead_code))]
+pub(super) fn sort_u16x64<S: Simd>(simd: S, mut input: [u16x16<S>; 4], len: u8) -> [u16x16<S>; 4] {
+    macro_rules! unroll {
+        ($swizzle:expr, $select:expr) => {
+            input[0] = bitonic_step::<$swizzle, $select, _>(simd, input[0]);
+            input[1] = bitonic_step::<$swizzle, $select, _>(simd, input[1]);
+            input[2] = bitonic_step::<$swizzle, $select, _>(simd, input[2]);
+            input[3] = bitonic_step::<$swizzle, $select, _>(simd, input[3]);
+        };
+    }
+
+    unroll!(RECOMBINE_2, SELECT_2);
+
+    unroll!(RECOMBINE_4, SELECT_4);
+    unroll!(SORT_2, SELECT_2);
+
+    unroll!(RECOMBINE_8, SELECT_8);
+    unroll!(SORT_4, SELECT_4);
+    unroll!(SORT_2, SELECT_2);
+
+    unroll!(RECOMBINE_16, SELECT_16);
+    unroll!(SORT_8, SELECT_8);
+    unroll!(SORT_4, SELECT_4);
+    unroll!(SORT_2, SELECT_2);
+
+    // Recombine 32
+    let backward_1 = input[1].reverse();
+    let backward_3 = input[3].reverse();
+
+    input[1] = input[0].max(backward_1);
+    input[3] = input[2].max(backward_3);
+
+    input[0] = input[0].min(backward_1);
+    input[2] = input[2].min(backward_3);
+
+    unroll!(SORT_16, SELECT_16);
+    unroll!(SORT_8, SELECT_8);
+    unroll!(SORT_4, SELECT_4);
+    unroll!(SORT_2, SELECT_2);
+
+    if len <= 32 {
+        return input;
+    }
+
+    // Recombine 64
+    let forward_2 = input[2];
+    let forward_3 = input[3];
+
+    input[3] = input[0].reverse().max(forward_3);
+    input[2] = input[1].reverse().max(forward_2);
+
+    input[0] = input[0].min(forward_3.reverse());
+    input[1] = input[1].min(forward_2.reverse());
+
+    // Sort 32
+    let forward_1 = input[1];
+    let forward_3 = input[3];
+
+    input[3] = input[2].max(forward_3);
+    input[1] = input[0].max(forward_1);
+
+    input[2] = input[2].min(forward_3);
+    input[0] = input[0].min(forward_1);
+
+    unroll!(SORT_16, SELECT_16);
+    unroll!(SORT_8, SELECT_8);
+    unroll!(SORT_4, SELECT_4);
+    unroll!(SORT_2, SELECT_2);
+
+    input
+}
+
+/// https://en.wikipedia.org/wiki/Bitonic_sorter
+/// https://github.com/Geolm/simd_bitonic
+/// https://hal.inria.fr/hal-01512970v1/document
+#[inline(always)]
 pub(super) fn sort_u16x16<S: Simd>(simd: S, mut input: u16x16<S>, len: u8) -> u16x16<S> {
     input = mask16x16::from_bitmask(simd, (1 << (len as u64)) - 1)
         .select(input, u16x16::splat(simd, 0xFF_FF));
@@ -146,6 +222,7 @@ const SORT_8: u64 = 0x3210_7654;
 const SELECT_8: u64 = 0b1111_0000_1111_0000;
 
 const RECOMBINE_16: u64 = 0x0123_4567;
+const SORT_16: u64 = 0x7654_3210;
 const SELECT_16: u64 = 0b1111_1111_0000_0000;
 
 const fn decode(pattern: u64, index: u8) -> u8 {
@@ -342,10 +419,11 @@ mod tests {
     use fearless_simd::u16x16;
 
     use crate::raw::node::simd::sort_u16x16;
+    use crate::raw::node::simd::sort_u16x64;
 
     #[cfg(feature = "proptest")]
     proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(100_000))]
+        #![proptest_config(proptest::test_runner::Config::with_cases(1_000_000))]
 
         #[test]
         fn sort_u16x16_correct(input in proptest::collection::vec(u16::MIN..=u16::MAX, 0..=16)) {
@@ -362,6 +440,51 @@ mod tests {
             expected.sort_unstable();
 
             assert_eq!(&actual[..expected.len()], expected);
+        }
+
+        #[test]
+        fn sort_u16x64_correct(input in proptest::collection::vec(u16::MIN..=u16::MAX, 0..=64)) {
+            use fearless_simd::SimdBase as _;
+
+            let actual  = fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+                let len = input.len();
+                let input = core::array::from_fn(|i| {
+                    u16x16::from_fn(simd, |index| input.get(index + i * 16).copied().unwrap_or(0xFFFF))
+                });
+                let output = sort_u16x64(simd, input, len as u8);
+                core::array::from_fn::<_, 4, _>(|i| {
+                    output[i].to_array()
+                }).concat()
+            });
+
+            let mut expected = input.clone();
+            expected.sort_unstable();
+
+            assert_eq!(&actual[..expected.len()], expected);
+        }
+
+        #[test]
+        fn sort_u16x64_zero_one(input in proptest::bits::SampledBitSetStrategy::<u64>::new(0..=64, 0..64)) {
+            use fearless_simd::SimdBase as _;
+
+            let mut buffer = [0u16; 64];
+
+            for (i, value) in buffer.iter_mut().enumerate() {
+                *value = ((input >> i) & 1) as u16;
+            }
+
+            let actual  = fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+                let input = core::array::from_fn(|i| {
+                    u16x16::from_fn(simd, |index| buffer.get(index + i * 16).copied().unwrap())
+                });
+                let output = sort_u16x64(simd, input, 64);
+                core::array::from_fn::<_, 4, _>(|i| {
+                    output[i].to_array()
+                }).concat()
+            });
+
+            buffer.sort_unstable();
+            assert_eq!(actual, buffer);
         }
     }
 
