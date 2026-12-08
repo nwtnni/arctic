@@ -27,6 +27,13 @@ pub fn sort_u16x64<S: Simd>(simd: S, mut input: [u16x16<S>; 4], len: u8) -> [u16
         };
     }
 
+    let mask = 1u64.unbounded_shl(len as u32).wrapping_sub(1);
+    let fill = u16x16::splat(simd, 0xFF_FF);
+    input[0] = mask16x16::from_bitmask(simd, mask).select(input[0], fill);
+    input[1] = mask16x16::from_bitmask(simd, mask >> 16).select(input[1], fill);
+    input[2] = mask16x16::from_bitmask(simd, mask >> 32).select(input[2], fill);
+    input[3] = mask16x16::from_bitmask(simd, mask >> 48).select(input[3], fill);
+
     unroll!(RECOMBINE_2, SELECT_2);
 
     unroll!(RECOMBINE_4, SELECT_4);
@@ -252,7 +259,7 @@ mod tests {
             let actual  = crate::simd::dispatch!(simd => {
                 let len = input.len();
                 let input = core::array::from_fn(|i| {
-                    u16x16::from_fn(simd, |index| input.get(index + i * 16).copied().unwrap_or(0xFFFF))
+                    u16x16::from_fn(simd, |index| input.get(index + i * 16).copied().unwrap_or(0))
                 });
                 let output = super::sort_u16x64(simd, input, len as u8);
                 core::array::from_fn::<_, 4, _>(|i| {

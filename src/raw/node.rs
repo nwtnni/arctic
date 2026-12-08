@@ -24,6 +24,7 @@ mod node_15;
 mod node_256;
 mod node_3;
 mod node_47;
+mod node_60;
 mod simd;
 #[cfg(test)]
 mod tests;
@@ -45,9 +46,11 @@ use crate::raw::node::iter::KeyIter1;
 use crate::raw::node::iter::KeyIter3;
 use crate::raw::node::iter::KeyIter15;
 use crate::raw::node::iter::KeyIter47;
+use crate::raw::node::iter::KeyIter60;
 use crate::raw::node::iter::KeyIter256;
 use crate::raw::node::node_15::Node15;
 use crate::raw::node::node_47::Node47;
+use crate::raw::node::node_60::Node60;
 use crate::raw::node::node_256::Node256;
 use crate::stat;
 use crate::sync::Atomic64;
@@ -191,7 +194,16 @@ pub(crate) enum Type {
     // NOTE: must be 0 due to `KeyIter` layout
     Node3 = 0,
     Node15 = 1,
-    Node47 = 2,
+    Node47 = if cfg!(feature = "opt-no-node60") {
+        2
+    } else {
+        5
+    },
+    Node60 = if cfg!(feature = "opt-no-node60") {
+        5
+    } else {
+        2
+    },
     Node256 = 3,
     Node1 = 4,
 }
@@ -205,11 +217,12 @@ impl Type {
     #[cfg_attr(not(test), expect(unused))]
     pub(crate) const fn capacity(self) -> usize {
         match self {
-            Self::Node1 => 1,
-            Self::Node3 => 3,
-            Self::Node15 => 15,
-            Self::Node47 => 47,
-            Self::Node256 => 256,
+            Self::Node1 => node_1::CAPACITY,
+            Self::Node3 => node_3::CAPACITY,
+            Self::Node15 => node_15::CAPACITY,
+            Self::Node47 => node_47::CAPACITY,
+            Self::Node60 => node_60::CAPACITY,
+            Self::Node256 => node_256::CAPACITY,
         }
     }
 }
@@ -226,7 +239,7 @@ impl Type {
 /// exclusive closures as parameters. We sometimes need $node3, $node15, $node47, and
 /// $node256 to borrow the same data mutably.
 macro_rules! dispatch {
-    ($type:expr, $node1:expr, $node3:expr, $node15:expr, $node47:expr, $node256:expr $(,)?) => {{
+    ($type:expr, $node1:expr, $node3:expr, $node15:expr, $node47:expr, $node60:expr, $node256:expr $(,)?) => {{
         use crate::raw::node::Type;
 
         if cfg!(feature = "opt-no-dispatch") {
@@ -235,6 +248,7 @@ macro_rules! dispatch {
                 Type::Node3 => $node3,
                 Type::Node15 => $node15,
                 Type::Node47 => $node47,
+                Type::Node60 => $node60,
                 Type::Node256 => $node256,
             }
         } else {
@@ -249,7 +263,15 @@ macro_rules! dispatch {
                 if b1 == 0 {
                     if b0 == 0 { $node3 } else { $node15 }
                 } else {
-                    if b0 == 0 { $node47 } else { $node256 }
+                    if b0 == 0 {
+                        if cfg!(feature = "opt-no-node60") {
+                            $node47
+                        } else {
+                            $node60
+                        }
+                    } else {
+                        $node256
+                    }
                 }
             }
         }
@@ -294,12 +316,14 @@ impl Ptr {
             unsafe {
                 Self::new::<Node3, Atomic64<node_3::Header>>(Node3::new_unchecked(keys, edges))
             }
-        } else if len < 14 {
+        } else if len < 15 {
             unsafe {
                 Self::new::<Node15, Atomic128<node_15::Header>>(Node15::new_unchecked(keys, edges))
             }
-        } else if len < 47 {
+        } else if cfg!(feature = "opt-no-node60") && len < 47 {
             unsafe { Self::new::<Node47, node_47::Header>(Node47::new_unchecked(keys, edges)) }
+        } else if !cfg!(feature = "opt-no-node60") && len < 60 {
+            unsafe { Self::new::<Node60, node_60::Header>(Node60::new_unchecked(keys, edges)) }
         } else {
             unsafe { Self::new::<Node256, node_256::Header>(Node256::new_unchecked(keys, edges)) }
         }
@@ -374,7 +398,7 @@ impl Convert<u64> for Option<Ptr> {
 /// Reduce dispatch boilerplate for identical branches.
 macro_rules! dispatch_all {
     ($ptr:expr, $node_1:expr, $closure:expr) => {
-        $ptr.dispatch($node_1, $closure, $closure, $closure, $closure)
+        $ptr.dispatch($node_1, $closure, $closure, $closure, $closure, $closure)
     };
 }
 
@@ -465,6 +489,15 @@ impl Ptr {
             },
             |node| {
                 let node = unsafe { node.as_ref() };
+                let mut iter = Box::new(KeyIter60::default());
+                node.keys(lower, upper, &mut iter);
+                if sort {
+                    iter.sort();
+                }
+                (iter.into(), node.edges())
+            },
+            |node| {
+                let node = unsafe { node.as_ref() };
                 let mut iter = KeyIter256::default();
                 node.keys(lower, upper, &mut iter);
                 (iter.into(), node.edges())
@@ -518,6 +551,15 @@ impl Ptr {
                 },
                 |node| {
                     let node = unsafe { node.as_ref() };
+                    let mut iter = Box::new(KeyIter60::default());
+                    node.keys(lower, upper, &mut iter);
+                    if sort {
+                        iter.sort();
+                    }
+                    Err((iter.into(), node.edges()))
+                },
+                |node| {
+                    let node = unsafe { node.as_ref() };
                     let mut iter = KeyIter256::default();
                     node.keys(lower, upper, &mut iter);
                     Err((iter.into(), node.edges()))
@@ -562,12 +604,13 @@ impl Ptr {
     }
 
     #[inline(always)]
-    fn dispatch<N1, N3, N15, N47, N256, T>(
+    fn dispatch<N1, N3, N15, N47, N60, N256, T>(
         self,
         node_1: N1,
         node_3: N3,
         node_15: N15,
         node_47: N47,
+        node_60: N60,
         node_256: N256,
     ) -> T
     where
@@ -575,6 +618,7 @@ impl Ptr {
         N3: FnOnce(NonNull<Node3>) -> T,
         N15: FnOnce(NonNull<Node15>) -> T,
         N47: FnOnce(NonNull<Node47>) -> T,
+        N60: FnOnce(NonNull<Node60>) -> T,
         N256: FnOnce(NonNull<Node256>) -> T,
     {
         let ptr = self.0.map_addr(|addr| {
@@ -591,6 +635,7 @@ impl Ptr {
             node_3(ptr.cast()),
             node_15(ptr.cast()),
             node_47(ptr.cast()),
+            node_60(ptr.cast()),
             node_256(ptr.cast()),
         )
     }
@@ -670,6 +715,7 @@ impl Ptr {
                 &mut [Edge::NULL; 15],
             ),
             replace::<_, _, node_47::Header>(iter, parent, &mut [0u8; 47], &mut [Edge::NULL; 47],),
+            replace::<_, _, node_60::Header>(iter, parent, &mut [0u8; 60], &mut [Edge::NULL; 60],),
             replace::<_, _, node_256::Header>(
                 iter,
                 parent,
@@ -735,6 +781,7 @@ impl Ptr {
                         }
                     }
                 },
+                |_| unreachable!(),
                 |_| unreachable!(),
                 |_| unreachable!(),
                 |_| unreachable!(),

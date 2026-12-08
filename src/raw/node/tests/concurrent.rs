@@ -261,3 +261,7 @@ impl_suite!(
     node_47,
     proptest::arbitrary::any_with::<crate::raw::node::node_47::Header>((1, 47))
 );
+impl_suite!(
+    node_60,
+    proptest::arbitrary::any_with::<crate::raw::node::node_60::Header>((0, 60))
+);

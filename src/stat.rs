@@ -30,6 +30,7 @@ pub fn process<K: Key, V: Value, S: Smr<K, V>>(map: &mut concurrent::Map<K, V, S
     let mut node_3 = Histogram::default();
     let mut node_15 = Histogram::default();
     let mut node_47 = Histogram::default();
+    let mut node_60 = Histogram::default();
     let mut node_256 = Histogram::default();
 
     map.as_sequential()
@@ -57,6 +58,7 @@ pub fn process<K: Key, V: Value, S: Smr<K, V>>(map: &mut concurrent::Map<K, V, S
                         node::Type::Node3 => &mut node_3,
                         node::Type::Node15 => &mut node_15,
                         node::Type::Node47 => &mut node_47,
+                        node::Type::Node60 => &mut node_60,
                         node::Type::Node256 => &mut node_256,
                     };
 
@@ -72,6 +74,7 @@ pub fn process<K: Key, V: Value, S: Smr<K, V>>(map: &mut concurrent::Map<K, V, S
         node_3,
         node_15,
         node_47,
+        node_60,
         node_256,
         garbage: map.smr().garbage(),
     }
@@ -125,6 +128,7 @@ pub struct Process {
     node_3: Histogram,
     node_15: Histogram,
     node_47: Histogram,
+    node_60: Histogram,
     node_256: Histogram,
     garbage: u32,
 }

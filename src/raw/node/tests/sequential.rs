@@ -15,7 +15,7 @@ pub(crate) fn get_implies_get_or_insert<H: Header>(header: H) {
 pub(crate) fn get_or_insert_implies_get<H: Header>(header: H) {
     for key in u8::MIN..=u8::MAX {
         if let Some(index) = header.get_or_insert(key) {
-            assert_eq!(header.get(key), Some(index));
+            assert_eq!(header.get(key), Some(index), "mismatch on key {key:#x}");
         }
     }
 }
@@ -39,7 +39,7 @@ pub(crate) fn keys_get_consistent<H: Header>(header: H, lower: u8, upper: u8) {
     header.keys(Some(lower), Some(upper), &mut keys);
 
     for KeyIndex { key, index } in keys {
-        assert_eq!(header.get(key), Some(index));
+        assert_eq!(header.get(key), Some(index), "mismatch on key {key:#x}");
         assert_eq!(header.get_or_insert(key), Some(index));
 
         assert!((lower..=upper).contains(&key));
@@ -113,4 +113,8 @@ impl_suite!(
 impl_suite!(
     node_47,
     proptest::arbitrary::any_with::<crate::raw::node::node_47::Header>((1, 47))
+);
+impl_suite!(
+    node_60,
+    proptest::arbitrary::any_with::<crate::raw::node::node_60::Header>((0, 60))
 );

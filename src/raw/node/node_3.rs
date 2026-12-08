@@ -15,7 +15,7 @@ use crate::sync::Atomic64;
 use crate::sync::Atomic128;
 use crate::sync::Convert;
 
-const CAPACITY: usize = 3;
+pub(super) const CAPACITY: usize = 3;
 
 /// [`Node`] representation that contains at most 3 key-edge pairs.
 #[derive(Debug, Default)]

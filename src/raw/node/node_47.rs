@@ -27,7 +27,7 @@ use crate::sync::Atomic64;
 use crate::sync::Atomic128;
 use crate::sync::Convert;
 
-const CAPACITY: usize = 47;
+pub(super) const CAPACITY: usize = 47;
 
 /// [`Node`] representation that contains at most 47 key-edge pairs.
 #[repr(C, align(1024))]

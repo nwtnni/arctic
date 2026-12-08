@@ -6,6 +6,7 @@ use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
 use fearless_simd::u16x16;
+use fearless_simd::SimdBase as _;
 
 use crate::raw::edge;
 use crate::raw::iter::Unbound;
@@ -190,6 +191,11 @@ pub(crate) union KeyIter {
     /// Same reasoning as `node_15`.
     node_47: NonNull<KeyIter47>,
 
+    /// Stored in `Box`.
+    ///
+    /// Same reasoning as `node_15`.
+    node_60: NonNull<KeyIter60>,
+
     /// Stored inline.
     ///
     /// [`KeyIter256`] fits in 4 bytes.
@@ -214,6 +220,9 @@ const TYPE_15: usize = (node::Type::Node15 as usize) << SHIFT_TYPE_ADDR;
 
 const _: () = assert!(align_of::<KeyIter47>() == 32);
 const TYPE_47: usize = (node::Type::Node47 as usize) << SHIFT_TYPE_ADDR;
+
+const _: () = assert!(align_of::<KeyIter60>() == 128);
+const TYPE_60: usize = (node::Type::Node60 as usize) << SHIFT_TYPE_ADDR;
 
 const MASK_TYPE_ADDR: usize = 0b111 << SHIFT_TYPE_ADDR;
 
@@ -266,6 +275,18 @@ impl KeyIter {
             })
         }
     }
+
+    #[inline]
+    unsafe fn as_node_60_unchecked(&self) -> NonNull<KeyIter60> {
+        validate_eq!(self.r#type(), node::Type::Node60);
+
+        unsafe {
+            self.node_60.map_addr(|addr| {
+                validate_eq!(addr.get() & TYPE_60, TYPE_60);
+                NonZeroUsize::new_unchecked(addr.get() ^ TYPE_60)
+            })
+        }
+    }
 }
 
 impl Iterator for KeyIter {
@@ -279,6 +300,7 @@ impl Iterator for KeyIter {
             unsafe { &mut self.node_3 }.next(),
             unsafe { self.as_node_15_unchecked().as_mut() }.next(),
             unsafe { self.as_node_47_unchecked().as_mut() }.next(),
+            unsafe { self.as_node_60_unchecked().as_mut() }.next(),
             unsafe { &mut self.node_256 }.next(),
         )
     }
@@ -291,6 +313,7 @@ impl Iterator for KeyIter {
             unsafe { &self.node_3 }.size_hint(),
             unsafe { self.as_node_15_unchecked().as_ref() }.size_hint(),
             unsafe { self.as_node_47_unchecked().as_ref() }.size_hint(),
+            unsafe { self.as_node_60_unchecked().as_ref() }.size_hint(),
             unsafe { &self.node_256 }.size_hint(),
         )
     }
@@ -305,6 +328,7 @@ impl DoubleEndedIterator for KeyIter {
             unsafe { &mut self.node_3 }.next_back(),
             unsafe { self.as_node_15_unchecked().as_mut() }.next_back(),
             unsafe { self.as_node_47_unchecked().as_mut() }.next_back(),
+            unsafe { self.as_node_60_unchecked().as_mut() }.next_back(),
             unsafe { &mut self.node_256 }.next_back(),
         )
     }
@@ -327,6 +351,7 @@ impl Drop for KeyIter {
             (),
             drop(unsafe { Box::from_raw(self.as_node_15_unchecked().as_ptr()) }),
             drop(unsafe { Box::from_raw(self.as_node_47_unchecked().as_ptr()) }),
+            drop(unsafe { Box::from_raw(self.as_node_60_unchecked().as_ptr()) }),
             (),
         )
     }
@@ -392,6 +417,27 @@ impl From<Box<KeyIter47>> for node::KeyIter {
     }
 }
 
+impl From<Box<KeyIter60>> for node::KeyIter {
+    #[inline]
+    fn from(iter: Box<KeyIter60>) -> Self {
+        let iter = Self {
+            node_60: NonNull::from(Box::leak(iter)).map_addr(|addr| {
+                validate_eq!(
+                    addr.get() & MASK_TYPE_ADDR,
+                    0,
+                    "Type does not clobber address",
+                );
+
+                // SAFETY: `Self::TYPE_60 > 0`
+                unsafe { NonZeroUsize::new_unchecked(addr.get() | TYPE_60) }
+            }),
+        };
+
+        validate_eq!(iter.r#type(), node::Type::Node60);
+        iter
+    }
+}
+
 impl From<KeyIter256> for node::KeyIter {
     #[inline]
     fn from(iter: KeyIter256) -> Self {
@@ -435,6 +481,10 @@ pub(super) struct KeyIter15(pub(super) KeyIterN<15>);
 #[repr(C, align(32))]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct KeyIter47(pub(super) KeyIterN<63>);
+
+#[repr(C, align(128))]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct KeyIter60(pub(super) KeyIterN<63>);
 
 const_assert_size_align!(KeyIter3, 8, 8);
 const_assert_size_align!(KeyIter15, 32, 32);
@@ -488,6 +538,7 @@ macro_rules! impl_key_iter {
 impl_key_iter!(KeyIter3, 3);
 impl_key_iter!(KeyIter15, 15);
 impl_key_iter!(KeyIter47, 63);
+impl_key_iter!(KeyIter60, 63);
 
 impl KeyIter3 {
     #[inline]
@@ -539,6 +590,34 @@ impl KeyIter15 {
 
         self.0.head = 0;
         self.0.tail = len;
+    }
+}
+
+impl KeyIter60 {
+    #[inline]
+    pub(super) fn sort(&mut self) {
+        let len = self.0.tail;
+
+        crate::simd::dispatch!(simd => {
+            let unsorted = core::array::from_fn(|i| {
+                u16x16::load_array(
+                    simd,
+                    core::array::from_fn(|j| self.as_u16_array_mut()[i * 16 + j]
+                ))
+            });
+
+            for (i, sorted) in crate::simd::sort_u16x64(simd, unsorted, len).into_iter().enumerate() {
+                sorted.store_slice(&mut self.as_u16_array_mut()[i * 16..][..16]);
+            }
+        });
+
+        self.0.head = 0;
+        self.0.tail = len;
+    }
+
+    #[inline]
+    pub(super) fn as_u16_array_mut(&mut self) -> &mut [u16; 64] {
+        unsafe { core::mem::transmute(self) }
     }
 }
 

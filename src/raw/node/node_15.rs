@@ -1,8 +1,8 @@
 //! [`Node15`] is linear and can contain at most 15 key-edge pairs.
 
+use core::fmt::Debug;
 use core::ops::Deref;
 use core::ops::DerefMut;
-use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
 use fearless_simd::Simd;
@@ -21,7 +21,7 @@ use crate::raw::node::header;
 use crate::sync::Atomic128;
 use crate::sync::Convert;
 
-const CAPACITY: usize = 15;
+pub(super) const CAPACITY: usize = 15;
 
 /// [`Node`] representation that contains at most 15 key-edge pairs.
 #[derive(Debug, Default)]
@@ -70,7 +70,7 @@ impl DerefMut for Node15 {
 // - 0..120: keys
 // - 120: frozen
 // - 121..125: len
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Default)]
 pub(super) struct Header(u128);
 
 impl Header {
@@ -78,7 +78,7 @@ impl Header {
     const SHIFT_LEN: usize = 121;
 
     #[inline]
-    const fn new(keys: u128, len: usize) -> Self {
+    pub(super) const fn new(keys: u128, len: usize) -> Self {
         validate!(len <= 15);
         // Bytes above `len` are zero
         validate!(keys & !((1 << ((len as u32) << 3)) - 1) == 0);
@@ -86,18 +86,18 @@ impl Header {
     }
 
     #[inline]
-    const fn freeze(self) -> Self {
+    pub(super) const fn freeze(self) -> Self {
         validate!(!self.is_frozen());
         Self(self.0 | Self::MASK_FROZEN)
     }
 
     #[inline]
-    const fn is_frozen(self) -> bool {
+    pub(super) const fn is_frozen(self) -> bool {
         self.0 & Self::MASK_FROZEN > 0
     }
 
     #[inline]
-    const fn len(self) -> u8 {
+    pub(super) const fn len(self) -> u8 {
         let len = self.0 >> Self::SHIFT_LEN;
         validate!(len <= 15);
         len as u8
@@ -154,9 +154,18 @@ unsafe impl header::Header for Atomic128<Header> {
 
     fn keys<L: node::Lower, U: node::Upper>(&self, lower: L, upper: U, iter: &mut KeyIter15) {
         let header = self.load(Ordering::Relaxed);
-        crate::simd::dispatch!(simd => {
-            header.keys_simd(simd, header.len(), lower, upper, iter);
-        })
+        let len = crate::simd::dispatch!(simd => {
+            let (keys, len) = header.keys_simd(simd, lower, upper);
+            keys.store_slice(unsafe {
+                core::slice::from_raw_parts_mut(
+                    iter as *mut KeyIter15 as *mut u16,
+                    16
+                )
+            });
+            len
+        });
+        iter.0.head = 0;
+        iter.0.tail = len;
     }
 
     fn min<L: node::Lower>(&self, lower: L) -> Option<node::KeyIndex> {
@@ -182,7 +191,7 @@ unsafe impl header::Header for Atomic128<Header> {
 
 impl Header {
     #[inline]
-    fn get_or_insert(&self, key: u8) -> Result<u8, Option<Self>> {
+    pub(super) fn get_or_insert(&self, key: u8) -> Result<u8, Option<Self>> {
         let index = crate::simd::dispatch!(simd => self.get(simd, key));
         let len = self.len();
 
@@ -202,25 +211,24 @@ impl Header {
     }
 
     #[inline(always)]
-    fn get<S: Simd>(&self, simd: S, key: u8) -> u8 {
+    pub(super) fn get<S: Simd>(&self, simd: S, key: u8) -> u8 {
         let array = u8x16::simd_from(simd, self.into_raw().to_le_bytes());
         let key = u8x16::splat(simd, key);
         array.simd_eq(key).to_bitmask().trailing_zeros() as u8
     }
 
     #[inline(always)]
-    fn keys_simd<S: Simd, L: node::Lower, U: node::Upper>(
+    pub(super) fn keys_simd<S: Simd, L: node::Lower, U: node::Upper>(
         &self,
         simd: S,
-        len: u8,
         lower: L,
         upper: U,
-        out: &mut KeyIter15,
-    ) {
+    ) -> (u16x16<S>, u8) {
+        let len = self.len();
         let keys = u8x16::simd_from(simd, self.into_raw().to_le_bytes());
         let indices = u8x16::from_fn(simd, |index| index as u8);
 
-        let (iter, len) = if lower.get() > u8::MIN || upper.get() < u8::MAX {
+        if lower.get() > u8::MIN || upper.get() < u8::MAX {
             let mask_len = mask8x16::from_bitmask(simd, (1u64 << len) - 1);
             let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
 
@@ -229,13 +237,7 @@ impl Header {
             (node::simd::compress_u8x16(simd, mask, indices, keys), len)
         } else {
             (node::simd::interleave(simd, indices, keys), len)
-        };
-
-        let ptr = NonNull::from(&mut *out).cast::<u16x16<S>>();
-        unsafe { ptr.write(iter) };
-
-        out.0.head = 0;
-        out.0.tail = len;
+        }
     }
 }
 
@@ -248,6 +250,21 @@ impl Convert<u128> for Header {
     #[inline]
     unsafe fn from_raw_unchecked(raw: u128) -> Self {
         Self(raw)
+    }
+}
+
+impl Debug for Header {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Header")
+            .field(
+                "keys",
+                &format_args!(
+                    "{:x?}",
+                    &self.into_raw().to_le_bytes()[..self.len() as usize]
+                ),
+            )
+            .field("frozen", &self.is_frozen())
+            .finish()
     }
 }
 

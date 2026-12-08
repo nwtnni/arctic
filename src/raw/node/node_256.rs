@@ -10,7 +10,7 @@ use crate::raw::edge;
 use crate::raw::node;
 use crate::raw::node::KeyIter256;
 
-const CAPACITY: usize = 256;
+pub(super) const CAPACITY: usize = 256;
 
 /// [`Node`] representation that contains exactly 256 key-edge pairs.
 #[repr(C, align(4096))]

@@ -35,7 +35,7 @@ fn sort_16(criterion: &mut Criterion) {
                                     simd => {
                                         core::hint::black_box(arctic::simd::sort_u16x16(
                                             simd,
-                                            u16x16::from_fn(simd, |i| unsorted.get(i).copied().unwrap_or(0xFFFF)),
+                                            u16x16::from_fn(simd, |i| unsorted.get(i).copied().unwrap_or(0)),
                                             *len as u8
                                         ));
                                     }
@@ -72,7 +72,7 @@ fn sort_64(criterion: &mut Criterion) {
                                             simd,
                                             core::array::from_fn::<_, 4, _>(|i| {
                                                 u16x16::from_fn(simd, |j| {
-                                                    unsorted.get(i * 16 + j).copied().unwrap_or(0xFFFF)
+                                                    unsorted.get(i * 16 + j).copied().unwrap_or(0)
                                                 })
                                             }),
                                             *len as u8
