@@ -203,7 +203,7 @@ unsafe impl header::Header for Header {
         // NOTE: only writers need to ensure meta consistency
         let len = self.len();
         let indices = self.indices();
-        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+        crate::simd::dispatch!(simd => {
             Header::keys_simd(simd, indices, len, lower, upper, iter);
         })
     }

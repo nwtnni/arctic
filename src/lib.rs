@@ -163,6 +163,8 @@ pub mod concurrent;
 pub(crate) mod raw;
 pub mod sequential;
 #[doc(hidden)]
+pub mod simd;
+#[doc(hidden)]
 pub mod stat;
 pub(crate) mod sync;
 #[doc(hidden)]

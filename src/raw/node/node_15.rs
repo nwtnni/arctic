@@ -130,7 +130,7 @@ unsafe impl header::Header for Atomic128<Header> {
     #[inline]
     fn get(&self, key: u8) -> Option<u8> {
         let header = self.load(Ordering::Relaxed);
-        let index = fearless_simd::dispatch!(*crate::raw::SIMD, simd => header.get(simd, key));
+        let index = crate::simd::dispatch!(simd => header.get(simd, key));
         (index < header.len()).then_some(index)
     }
 
@@ -154,7 +154,7 @@ unsafe impl header::Header for Atomic128<Header> {
 
     fn keys<L: node::Lower, U: node::Upper>(&self, lower: L, upper: U, iter: &mut KeyIter15) {
         let header = self.load(Ordering::Relaxed);
-        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+        crate::simd::dispatch!(simd => {
             header.keys_simd(simd, header.len(), lower, upper, iter);
         })
     }
@@ -183,7 +183,7 @@ unsafe impl header::Header for Atomic128<Header> {
 impl Header {
     #[inline]
     fn get_or_insert(&self, key: u8) -> Result<u8, Option<Self>> {
-        let index = fearless_simd::dispatch!(*crate::raw::SIMD, simd => self.get(simd, key));
+        let index = crate::simd::dispatch!(simd => self.get(simd, key));
         let len = self.len();
 
         if index < len {

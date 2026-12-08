@@ -530,10 +530,10 @@ impl KeyIter15 {
     pub(super) fn sort(&mut self) {
         let len = self.0.tail;
 
-        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+        crate::simd::dispatch!(simd => {
             let ptr = NonNull::from(&mut *self).cast::<u16x16<_>>();
             let unsorted = unsafe { ptr.read() };
-            let sorted = node::simd::sort_u16x16(simd, unsorted, len);
+            let sorted = crate::simd::sort_u16x16(simd, unsorted, len);
             unsafe { ptr.write(sorted) };
         });
 
