@@ -3,16 +3,17 @@
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{__m128i, __m256i, __mmask16};
 
+use fearless_simd::Bytes as _;
 use fearless_simd::Select;
 use fearless_simd::Simd;
 use fearless_simd::SimdBase as _;
-use fearless_simd::SimdInt;
 use fearless_simd::SimdInto as _;
 use fearless_simd::SimdMask;
 use fearless_simd::mask8x16;
 use fearless_simd::mask16x16;
 use fearless_simd::u8x16;
 use fearless_simd::u8x32;
+use fearless_simd::u16x8;
 use fearless_simd::u16x16;
 
 use crate::raw::node;
@@ -63,74 +64,128 @@ fn max_15_fallback<U: node::Upper>(keys: u128, len: u8, upper: U) -> Option<KeyI
 /// https://hal.inria.fr/hal-01512970v1/document
 #[inline(always)]
 pub(super) fn sort_u16x16<S: Simd>(simd: S, mut input: u16x16<S>, len: u8) -> u16x16<S> {
-    const RECOMBINE_1: u64 = 0x6745_2301;
-    const SORT_1: u64 = RECOMBINE_1;
-    const SELECT_1: u64 = 0b1010_1010_1010_1010;
-
-    const RECOMBINE_2: u64 = 0x4567_0123;
-    const SORT_2: u64 = 0x5476_1032;
-    const SELECT_2: u64 = 0b1100_1100_1100_1100;
-
-    const RECOMBINE_4: u64 = 0x0123_4567;
-    const SORT_4: u64 = 0x3210_7654;
-    const SELECT_4: u64 = 0b1111_0000_1111_0000;
-
-    const RECOMBINE_8: u64 = 0x0123_4567;
-    const SELECT_8: u64 = 0b1111_1111_0000_0000;
-
-    const fn decode(pattern: u64, index: u8) -> u8 {
-        // `% 16` to repeat across lanes, `/ 2` for u16 granularity, `* 4` for bit width
-        let shift = (index % 16 / 2) * 4;
-        let select = (pattern >> shift) & 0b1111;
-        // Mix bit from top/bottom u16 back in
-        ((select << 1) | (index as u64 & 1)) as u8
-    }
-
-    #[inline(always)]
-    fn bitonic_step<const SWIZZLE: u64, const SELECT: u64, S: Simd>(
-        simd: S,
-        input: u16x16<S>,
-    ) -> u16x16<S> {
-        // Lane-crossing comparison requires different code path
-        let swap = if SELECT == SELECT_8 {
-            // NOTE: didn't see a lane swap method
-            let (lower, upper) = simd.split_u16x16(input);
-            simd.combine_u16x8(upper, lower)
-        } else {
-            input
-        };
-
-        let swizzle = simd.swizzle_dyn_within_blocks_u16x16(
-            swap,
-            u8x32::from_fn(simd, |index| decode(SWIZZLE, index as u8)),
-        );
-        let min = input.min(swizzle);
-        let max = input.max(swizzle);
-        mask16x16::from_bitmask(simd, SELECT).select(max, min)
-    }
-
-    // NOTE: is there a better way to go from bitmask to u16x16?
-    let fill = simd.as_array_mask16x16(mask16x16::from_bitmask(simd, !((1 << (len as u64)) - 1)));
-    let fill = core::array::from_fn(|index| fill[index] as u16);
-    input |= simd.load_array_u16x16(fill);
-
-    input = bitonic_step::<RECOMBINE_1, SELECT_1, _>(simd, input);
+    input = mask16x16::from_bitmask(simd, (1 << (len as u64)) - 1)
+        .select(input, u16x16::splat(simd, 0xFF_FF));
 
     input = bitonic_step::<RECOMBINE_2, SELECT_2, _>(simd, input);
-    input = bitonic_step::<SORT_1, SELECT_1, _>(simd, input);
 
     input = bitonic_step::<RECOMBINE_4, SELECT_4, _>(simd, input);
     input = bitonic_step::<SORT_2, SELECT_2, _>(simd, input);
-    input = bitonic_step::<SORT_1, SELECT_1, _>(simd, input);
+
+    input = bitonic_step::<RECOMBINE_8, SELECT_8, _>(simd, input);
+    input = bitonic_step::<SORT_4, SELECT_4, _>(simd, input);
+    input = bitonic_step::<SORT_2, SELECT_2, _>(simd, input);
 
     if len <= 8 {
         return input;
     }
 
-    input = bitonic_step::<RECOMBINE_8, SELECT_8, _>(simd, input);
+    input = bitonic_step::<RECOMBINE_16, SELECT_16, _>(simd, input);
+    input = bitonic_step::<SORT_8, SELECT_8, _>(simd, input);
     input = bitonic_step::<SORT_4, SELECT_4, _>(simd, input);
-    input = bitonic_step::<SORT_2, SELECT_2, _>(simd, input);
-    bitonic_step::<SORT_1, SELECT_1, _>(simd, input)
+    bitonic_step::<SORT_2, SELECT_2, _>(simd, input)
+}
+
+/// -+-
+///  |
+/// -+-
+const RECOMBINE_2: u64 = 0x6745_2301;
+const SORT_2: u64 = RECOMBINE_2;
+const SELECT_2: u64 = 0b1010_1010_1010_1010;
+
+/// -+---
+///  |
+/// -|-+-
+///  | |
+/// -|-+-
+///  |
+/// -+---
+const RECOMBINE_4: u64 = 0x4567_0123;
+/// -+----
+///  |
+/// -|-+--
+///  | |
+/// -+-|--
+///    |
+/// ---+--
+const SORT_4: u64 = 0x5476_1032;
+const SELECT_4: u64 = 0b1100_1100_1100_1100;
+
+/// -+-------
+///  |
+/// -|-+-----
+///  | |
+/// -|-|-+---
+///  | | |
+/// -|-|-|-+-
+///  | | | |
+/// -|-|-|-+-
+///  | | |
+/// -|-|-+---
+///  | |
+/// -|-+-----
+///  |
+/// -+-------
+const RECOMBINE_8: u64 = 0x0123_4567;
+/// -+-------
+///  |
+/// -|-+-----
+///  | |
+/// -|-|-+---
+///  | | |
+/// -|-|-|-+-
+///  | | | |
+/// -+-|-|-|-
+///    | | |
+/// ---+-|-|-
+///      | |
+/// -----+-|-
+///        |
+/// -------+-
+const SORT_8: u64 = 0x3210_7654;
+const SELECT_8: u64 = 0b1111_0000_1111_0000;
+
+const RECOMBINE_16: u64 = 0x0123_4567;
+const SELECT_16: u64 = 0b1111_1111_0000_0000;
+
+const fn decode(pattern: u64, index: u8) -> u8 {
+    // `% 16` to repeat across lanes, `/ 2` for u16 granularity, `* 4` for bit width
+    let shift = (index % 16 / 2) * 4;
+    let select = (pattern >> shift) & 0b1111;
+    // Mix bit from top/bottom u16 back in
+    ((select << 1) | (index as u64 & 1)) as u8
+}
+
+#[inline(always)]
+fn bitonic_step<const SWIZZLE: u64, const SELECT: u64, S: Simd>(
+    simd: S,
+    input: u16x16<S>,
+) -> u16x16<S> {
+    // Lane-crossing comparison requires different code path
+    let swizzle = if const { SELECT == SELECT_16 } {
+        swizzle::<SWIZZLE, true, _>(simd, input)
+    } else {
+        swizzle::<SWIZZLE, false, _>(simd, input)
+    };
+    let min = input.min(swizzle);
+    let max = input.max(swizzle);
+    mask16x16::from_bitmask(simd, SELECT).select(max, min)
+}
+
+fn swizzle<const SWIZZLE: u64, const SWAP: bool, S: Simd>(simd: S, input: u16x16<S>) -> u16x16<S> {
+    // Lane-crossing comparison requires different code path
+    let swap = if SWAP {
+        // NOTE: didn't see a lane swap method
+        let (lower, upper) = simd.split_u16x16(input);
+        simd.combine_u16x8(upper, lower)
+    } else {
+        input
+    };
+
+    simd.swizzle_dyn_within_blocks_u16x16(
+        swap,
+        u8x32::from_fn(simd, |index| decode(SWIZZLE, index as u8)),
+    )
 }
 
 /// Compress and interleave bytes from `lo` and `hi` specified by `mask` into
@@ -164,7 +219,7 @@ pub(super) fn compress_u8x16<S: Simd>(
     let mut j = 0;
     for i in 0..16 {
         if (mask & (1u64 << i)) > 0 {
-            simd.as_array_mut_u8x16(&mut swizzle)[j] = i;
+            swizzle.as_mut_array()[j] = i;
             j += 1;
         }
     }
@@ -219,7 +274,7 @@ fearless_simd::kernel! {
         let swizzle: u8x16<_> = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(swizzle as i64)).simd_into(avx2);
 
         // Shift high nibble of low u8 to low nibble of high u8
-        let swizzle = (swizzle | avx2.cvt_to_bytes_u16x8(avx2.cvt_from_bytes_u16x8(swizzle) << 4))
+        let swizzle = (swizzle | (u16x8::from_bytes(swizzle) << 4).to_bytes())
             & avx2.splat_u8x16(0x0F);
 
         let lower = avx2.swizzle_dyn_within_blocks_u8x16(lower.simd_into(avx2), swizzle);
@@ -232,7 +287,7 @@ fearless_simd::kernel! {
 pub(super) fn interleave<S: Simd>(simd: S, lower: u8x16<S>, upper: u8x16<S>) -> u16x16<S> {
     let (lower, upper) = simd.interleave_u8x16(lower, upper);
     let combined = simd.combine_u8x16(lower, upper);
-    simd.cvt_from_bytes_u16x16(combined)
+    u16x16::from_bytes(combined)
 }
 
 #[inline(always)]
@@ -282,7 +337,7 @@ fn iter_15<L: node::Lower, U: node::Upper>(
 
 #[cfg(test)]
 mod tests {
-    use fearless_simd::Simd;
+    use fearless_simd::SimdBase as _;
     use fearless_simd::SimdFrom as _;
     use fearless_simd::u16x16;
 
@@ -300,7 +355,7 @@ mod tests {
                 let len = input.len() as u8;
                 let input = u16x16::from_fn(simd, |index| input.get(index).copied().unwrap_or(0));
                 let output = sort_u16x16(simd, input, len);
-                simd.as_array_u16x16(output)
+                output.to_array()
             });
 
             let mut expected = input.clone();
@@ -321,7 +376,7 @@ mod tests {
                     *value = (i >> j) & 1;
                 }
 
-                let actual = simd.as_array_u16x16(sort_u16x16(simd, u16x16::simd_from(simd, buffer), 16));
+                let actual = sort_u16x16(simd, u16x16::simd_from(simd, buffer), 16).to_array();
                 buffer.sort_unstable();
                 assert_eq!(actual, buffer)
             }

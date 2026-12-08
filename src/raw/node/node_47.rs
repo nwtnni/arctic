@@ -303,14 +303,13 @@ impl Header {
             let mut keys = u8x16::from_fn(simd, |index| index as u8 + 16 * i);
 
             for chunk in indices[i as usize..=j as usize].iter().copied() {
-                let chunk = simd.cvt_from_bytes_i8x16(u8x16::simd_from(simd, chunk.to_le_bytes()));
+                let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
 
-                let mask_len = chunk.simd_lt(len_i8x16);
+                let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
                 let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
                 let mask = mask_len & mask_range;
 
-                let compressed =
-                    node::simd::compress_u8x16(simd, mask, simd.cvt_to_bytes_i8x16(chunk), keys);
+                let compressed = node::simd::compress_u8x16(simd, mask, chunk, keys);
 
                 let slice = unsafe {
                     core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
@@ -326,15 +325,10 @@ impl Header {
             let mut keys = u8x16::from_fn(simd, |index| index as u8);
 
             for chunk in indices.iter().copied() {
-                let chunk = simd.cvt_from_bytes_i8x16(u8x16::simd_from(simd, chunk.to_le_bytes()));
+                let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
 
-                let mask_len = chunk.simd_lt(len_i8x16);
-                let compressed = node::simd::compress_u8x16(
-                    simd,
-                    mask_len,
-                    simd.cvt_to_bytes_i8x16(chunk),
-                    keys,
-                );
+                let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
+                let compressed = node::simd::compress_u8x16(simd, mask_len, chunk, keys);
 
                 let slice = unsafe {
                     core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(

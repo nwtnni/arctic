@@ -8,7 +8,6 @@ use core::sync::atomic::Ordering;
 use fearless_simd::Simd;
 use fearless_simd::SimdBase as _;
 use fearless_simd::SimdFrom as _;
-use fearless_simd::SimdInt as _;
 use fearless_simd::SimdMask as _;
 use fearless_simd::mask8x16;
 use fearless_simd::u8x16;
