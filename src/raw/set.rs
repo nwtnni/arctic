@@ -208,7 +208,7 @@ impl Set256 {
         true
     }
 
-    #[cfg_attr(not(any(test, feature = "proptest")), expect(unused))]
+    #[cfg_attr(not(feature = "proptest"), expect(unused))]
     pub(super) fn remove_mut(&mut self, byte: u8) -> bool {
         let (i, bit) = Self::index(byte);
         let row = self.0[i].get_mut();
@@ -224,7 +224,6 @@ impl Set256 {
         (i as usize, 1u64 << j)
     }
 
-    #[cfg_attr(not(test), expect(unused))]
     pub(super) fn len(&self) -> usize {
         self.0
             .iter()
