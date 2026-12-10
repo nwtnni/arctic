@@ -5,7 +5,10 @@ use core::ops::DerefMut;
 use core::sync::atomic::Ordering;
 
 use fearless_simd::Simd;
-use fearless_simd::SimdBase;
+use fearless_simd::SimdBase as _;
+use fearless_simd::SimdFrom as _;
+use fearless_simd::SimdMask as _;
+use fearless_simd::u8x16;
 use fearless_simd::u16x16;
 
 use crate::raw::edge;
@@ -16,6 +19,7 @@ use crate::raw::node::header;
 use crate::raw::node::node_15;
 use crate::raw::set::Set256;
 use crate::sync::Atomic128;
+use crate::sync::Convert as _;
 
 pub(super) const CAPACITY: usize = 60;
 
@@ -66,7 +70,7 @@ impl Header {
     #[inline]
     fn new(keys: &[u8]) -> Self {
         let len = keys.len();
-        let header = Self(core::array::from_fn(|i| {
+        Self(core::array::from_fn(|i| {
             let chunk = u128::from_le_bytes(core::array::from_fn(|j| {
                 keys.get(15 * i + j).copied().unwrap_or(0)
             })) & ((1u128 << 120) - 1);
@@ -75,15 +79,7 @@ impl Header {
                 chunk,
                 len.saturating_sub(i * 15).min(15),
             ))
-        }));
-
-        validate!(
-            keys.iter()
-                .enumerate()
-                .all(|(i, key)| header::Header::get(&header, *key) == Some(i as u8))
-        );
-
-        header
+        }))
     }
 }
 
@@ -178,20 +174,42 @@ unsafe impl header::Header for Header {
 impl Header {
     #[inline(always)]
     fn get_simd<S: Simd>(simd: S, header: [node_15::Header; 4], key: u8) -> Option<u8> {
-        let header_0 = header[0].get(simd, key);
-        let header_1 = header[1].get(simd, key);
-        let header_2 = header[2].get(simd, key);
-        let header_3 = header[3].get(simd, key);
+        let key = u8x16::splat(simd, key);
 
-        validate!(header[1].len() == 0 || header[0].len() == 15);
-        validate!(header[2].len() == 0 || header[1].len() == 15);
-        validate!(header[3].len() == 0 || header[2].len() == 15);
+        let len_0 = header[0].len();
+        let len_1 = header[1].len();
+        let len_2 = header[2].len();
+        let len_3 = header[3].len();
 
-        (header_0 < header[0].len())
-            .then_some(header_0)
-            .or((header_1 < header[1].len()).then_some(header_1 + 15))
-            .or((header_2 < header[2].len()).then_some(header_2 + 30))
-            .or((header_3 < header[3].len()).then_some(header_3 + 45))
+        let header_0 = u8x16::simd_from(simd, header[0].into_raw().to_le_bytes())
+            .simd_eq(key)
+            .to_bitmask()
+            & ((1u64 << len_0) - 1);
+
+        let header_1 = (u8x16::simd_from(simd, header[1].into_raw().to_le_bytes())
+            .simd_eq(key)
+            .to_bitmask()
+            & ((1u64 << len_1) - 1))
+            << 15;
+
+        let header_2 = (u8x16::simd_from(simd, header[2].into_raw().to_le_bytes())
+            .simd_eq(key)
+            .to_bitmask()
+            & ((1u64 << len_2) - 1))
+            << 30;
+
+        let header_3 = (u8x16::simd_from(simd, header[3].into_raw().to_le_bytes())
+            .simd_eq(key)
+            .to_bitmask()
+            & ((1u64 << len_3) - 1))
+            << 45;
+
+        validate!(len_1 == 0 || len_0 == 15);
+        validate!(len_2 == 0 || len_1 == 15);
+        validate!(len_3 == 0 || len_2 == 15);
+
+        let index = (header_0 | header_1 | header_2 | header_3).trailing_zeros() as u8;
+        (index < len_0 + len_1 + len_2 + len_3).then_some(index)
     }
 
     #[inline(always)]
