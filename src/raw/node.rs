@@ -194,16 +194,8 @@ pub(crate) enum Type {
     // NOTE: must be 0 due to `KeyIter` layout
     Node3 = 0,
     Node15 = 1,
-    Node47 = if cfg!(feature = "opt-no-node60") {
-        2
-    } else {
-        5
-    },
-    Node60 = if cfg!(feature = "opt-no-node60") {
-        5
-    } else {
-        2
-    },
+    Node47 = if !cfg!(feature = "node60") { 2 } else { 5 },
+    Node60 = if cfg!(feature = "node60") { 2 } else { 5 },
     Node256 = 3,
     Node1 = 4,
 }
@@ -264,10 +256,10 @@ macro_rules! dispatch {
                     if b0 == 0 { $node3 } else { $node15 }
                 } else {
                     if b0 == 0 {
-                        if cfg!(feature = "opt-no-node60") {
-                            $node47
-                        } else {
+                        if cfg!(feature = "node60") {
                             $node60
+                        } else {
+                            $node47
                         }
                     } else {
                         $node256
@@ -320,9 +312,9 @@ impl Ptr {
             unsafe {
                 Self::new::<Node15, Atomic128<node_15::Header>>(Node15::new_unchecked(keys, edges))
             }
-        } else if cfg!(feature = "opt-no-node60") && len < 47 {
+        } else if !cfg!(feature = "node60") && len < 47 {
             unsafe { Self::new::<Node47, node_47::Header>(Node47::new_unchecked(keys, edges)) }
-        } else if !cfg!(feature = "opt-no-node60") && len < 60 {
+        } else if cfg!(feature = "node60") && len < 60 {
             unsafe { Self::new::<Node60, node_60::Header>(Node60::new_unchecked(keys, edges)) }
         } else {
             unsafe { Self::new::<Node256, node_256::Header>(Node256::new_unchecked(keys, edges)) }
