@@ -118,7 +118,7 @@ unsafe impl header::Header for Header {
         })
     }
 
-    #[inline]
+    #[inline(never)]
     fn get_or_insert(&self, key: u8) -> Option<u8> {
         let mut old = self.load();
         let mut frozen = false;
