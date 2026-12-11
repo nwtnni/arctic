@@ -1,7 +1,10 @@
 use fearless_simd::Select as _;
 use fearless_simd::Simd;
 use fearless_simd::SimdBase as _;
+use fearless_simd::SimdCombine as _;
+use fearless_simd::SimdFrom as _;
 use fearless_simd::SimdMask as _;
+use fearless_simd::SimdSplit as _;
 use fearless_simd::mask16x16;
 use fearless_simd::u8x32;
 use fearless_simd::u16x16;
@@ -19,11 +22,11 @@ pub(crate) use dispatch;
 #[inline(always)]
 pub fn sort_u16x64<S: Simd>(simd: S, mut input: [u16x16<S>; 4], len: u8) -> [u16x16<S>; 4] {
     macro_rules! unroll {
-        ($swizzle:expr, $select:expr) => {
-            input[0] = bitonic_step::<$swizzle, $select, _>(simd, input[0]);
-            input[1] = bitonic_step::<$swizzle, $select, _>(simd, input[1]);
-            input[2] = bitonic_step::<$swizzle, $select, _>(simd, input[2]);
-            input[3] = bitonic_step::<$swizzle, $select, _>(simd, input[3]);
+        ($xor:expr) => {
+            bitonic_step::<$xor, _>(simd, &mut input[0]);
+            bitonic_step::<$xor, _>(simd, &mut input[1]);
+            bitonic_step::<$xor, _>(simd, &mut input[2]);
+            bitonic_step::<$xor, _>(simd, &mut input[3]);
         };
     }
 
@@ -34,21 +37,21 @@ pub fn sort_u16x64<S: Simd>(simd: S, mut input: [u16x16<S>; 4], len: u8) -> [u16
     input[2] = mask16x16::from_bitmask(simd, mask >> 32).select(input[2], fill);
     input[3] = mask16x16::from_bitmask(simd, mask >> 48).select(input[3], fill);
 
-    unroll!(RECOMBINE_2, SELECT_2);
+    unroll!(0b0001);
 
-    unroll!(RECOMBINE_4, SELECT_4);
-    unroll!(SORT_2, SELECT_2);
+    unroll!(0b0011);
+    unroll!(0b0001);
 
-    unroll!(RECOMBINE_8, SELECT_8);
-    unroll!(SORT_4, SELECT_4);
-    unroll!(SORT_2, SELECT_2);
+    unroll!(0b0111);
+    unroll!(0b0010);
+    unroll!(0b0001);
 
-    unroll!(RECOMBINE_16, SELECT_16);
-    unroll!(SORT_8, SELECT_8);
-    unroll!(SORT_4, SELECT_4);
-    unroll!(SORT_2, SELECT_2);
+    unroll!(0b1111);
+    unroll!(0b0100);
+    unroll!(0b0010);
+    unroll!(0b0001);
 
-    // Recombine 32
+    // Merge 32
     let backward_1 = input[1].reverse();
     let backward_3 = input[3].reverse();
 
@@ -58,16 +61,16 @@ pub fn sort_u16x64<S: Simd>(simd: S, mut input: [u16x16<S>; 4], len: u8) -> [u16
     input[0] = input[0].min(backward_1);
     input[2] = input[2].min(backward_3);
 
-    unroll!(SORT_16, SELECT_16);
-    unroll!(SORT_8, SELECT_8);
-    unroll!(SORT_4, SELECT_4);
-    unroll!(SORT_2, SELECT_2);
+    unroll!(0b1000);
+    unroll!(0b0100);
+    unroll!(0b0010);
+    unroll!(0b0001);
 
     if len <= 32 {
         return input;
     }
 
-    // Recombine 64
+    // Merge 64
     let forward_2 = input[2];
     let forward_3 = input[3];
 
@@ -87,10 +90,10 @@ pub fn sort_u16x64<S: Simd>(simd: S, mut input: [u16x16<S>; 4], len: u8) -> [u16
     input[2] = input[2].min(forward_3);
     input[0] = input[0].min(forward_1);
 
-    unroll!(SORT_16, SELECT_16);
-    unroll!(SORT_8, SELECT_8);
-    unroll!(SORT_4, SELECT_4);
-    unroll!(SORT_2, SELECT_2);
+    unroll!(0b1000);
+    unroll!(0b0100);
+    unroll!(0b0010);
+    unroll!(0b0001);
 
     input
 }
@@ -103,127 +106,116 @@ pub fn sort_u16x16<S: Simd>(simd: S, mut input: u16x16<S>, len: u8) -> u16x16<S>
     input = mask16x16::from_bitmask(simd, (1 << (len as u64)) - 1)
         .select(input, u16x16::splat(simd, 0xFF_FF));
 
-    input = bitonic_step::<RECOMBINE_2, SELECT_2, _>(simd, input);
+    // -+-
+    //  |
+    // -+-
+    bitonic_step::<0b0001, _>(simd, &mut input);
 
-    input = bitonic_step::<RECOMBINE_4, SELECT_4, _>(simd, input);
-    input = bitonic_step::<SORT_2, SELECT_2, _>(simd, input);
+    // -+---
+    //  |
+    // -|-+-
+    //  | |
+    // -|-+-
+    //  |
+    // -+---
+    bitonic_step::<0b0011, _>(simd, &mut input);
+    bitonic_step::<0b0001, _>(simd, &mut input);
 
-    input = bitonic_step::<RECOMBINE_8, SELECT_8, _>(simd, input);
-    input = bitonic_step::<SORT_4, SELECT_4, _>(simd, input);
-    input = bitonic_step::<SORT_2, SELECT_2, _>(simd, input);
+    // -+-------
+    //  |
+    // -|-+-----
+    //  | |
+    // -|-|-+---
+    //  | | |
+    // -|-|-|-+-
+    //  | | | |
+    // -|-|-|-+-
+    //  | | |
+    // -|-|-+---
+    //  | |
+    // -|-+-----
+    //  |
+    // -+-------
+    bitonic_step::<0b0111, _>(simd, &mut input);
+    // -+----
+    //  |
+    // -|-+--
+    //  | |
+    // -+-|--
+    //    |
+    // ---+--
+    bitonic_step::<0b0010, _>(simd, &mut input);
+    bitonic_step::<0b0001, _>(simd, &mut input);
 
     if len <= 8 {
         return input;
     }
 
-    input = bitonic_step::<RECOMBINE_16, SELECT_16, _>(simd, input);
-    input = bitonic_step::<SORT_8, SELECT_8, _>(simd, input);
-    input = bitonic_step::<SORT_4, SELECT_4, _>(simd, input);
-    bitonic_step::<SORT_2, SELECT_2, _>(simd, input)
-}
+    bitonic_step::<0b1111, _>(simd, &mut input);
+    // -+-------
+    //  |
+    // -|-+-----
+    //  | |
+    // -|-|-+---
+    //  | | |
+    // -|-|-|-+-
+    //  | | | |
+    // -+-|-|-|-
+    //    | | |
+    // ---+-|-|-
+    //      | |
+    // -----+-|-
+    //        |
+    // -------+-
+    bitonic_step::<0b0100, _>(simd, &mut input);
+    bitonic_step::<0b0010, _>(simd, &mut input);
+    bitonic_step::<0b0001, _>(simd, &mut input);
 
-/// -+-
-///  |
-/// -+-
-const RECOMBINE_2: u64 = 0x6745_2301;
-const SORT_2: u64 = RECOMBINE_2;
-const SELECT_2: u64 = 0b1010_1010_1010_1010;
-
-/// -+---
-///  |
-/// -|-+-
-///  | |
-/// -|-+-
-///  |
-/// -+---
-const RECOMBINE_4: u64 = 0x4567_0123;
-/// -+----
-///  |
-/// -|-+--
-///  | |
-/// -+-|--
-///    |
-/// ---+--
-const SORT_4: u64 = 0x5476_1032;
-const SELECT_4: u64 = 0b1100_1100_1100_1100;
-
-/// -+-------
-///  |
-/// -|-+-----
-///  | |
-/// -|-|-+---
-///  | | |
-/// -|-|-|-+-
-///  | | | |
-/// -|-|-|-+-
-///  | | |
-/// -|-|-+---
-///  | |
-/// -|-+-----
-///  |
-/// -+-------
-const RECOMBINE_8: u64 = 0x0123_4567;
-/// -+-------
-///  |
-/// -|-+-----
-///  | |
-/// -|-|-+---
-///  | | |
-/// -|-|-|-+-
-///  | | | |
-/// -+-|-|-|-
-///    | | |
-/// ---+-|-|-
-///      | |
-/// -----+-|-
-///        |
-/// -------+-
-const SORT_8: u64 = 0x3210_7654;
-const SELECT_8: u64 = 0b1111_0000_1111_0000;
-
-const RECOMBINE_16: u64 = 0x0123_4567;
-const SORT_16: u64 = 0x7654_3210;
-const SELECT_16: u64 = 0b1111_1111_0000_0000;
-
-const fn decode(pattern: u64, index: u8) -> u8 {
-    // `% 16` to repeat across lanes, `/ 2` for u16 granularity, `* 4` for bit width
-    let shift = (index % 16 / 2) * 4;
-    let select = (pattern >> shift) & 0b1111;
-    // Mix bit from top/bottom u16 back in
-    ((select << 1) | (index as u64 & 1)) as u8
+    input
 }
 
 #[inline(always)]
-fn bitonic_step<const SWIZZLE: u64, const SELECT: u64, S: Simd>(
-    simd: S,
-    input: u16x16<S>,
-) -> u16x16<S> {
-    // Lane-crossing comparison requires different code path
-    let swizzle = if const { SELECT == SELECT_16 } {
-        swizzle::<SWIZZLE, true, _>(simd, input)
+fn bitonic_step<const XOR: u8, S: Simd>(simd: S, input: &mut u16x16<S>) {
+    // HACK: work around `within_blocks`
+    let swizzle = if const { XOR >= 0b1000 } {
+        let (lower, upper) = input.split();
+        upper.combine(lower)
     } else {
-        swizzle::<SWIZZLE, false, _>(simd, input)
-    };
+        *input
+    }
+    .swizzle_dyn_within_blocks(
+        u8x32::simd_from(simd, INDICES)
+            // Adjust for u16 XOR vs. u8 swizzle
+            ^ u8x32::splat(simd, XOR << 1)
+            // HACK: work around `within_blocks`
+            & u8x32::splat(simd, 0b1111),
+    );
+
     let min = input.min(swizzle);
     let max = input.max(swizzle);
-    mask16x16::from_bitmask(simd, SELECT).select(max, min)
-}
 
-fn swizzle<const SWIZZLE: u64, const SWAP: bool, S: Simd>(simd: S, input: u16x16<S>) -> u16x16<S> {
-    // Lane-crossing comparison requires different code path
-    let swap = if SWAP {
-        // NOTE: didn't see a lane swap method
-        let (lower, upper) = simd.split_u16x16(input);
-        simd.combine_u16x8(upper, lower)
-    } else {
-        input
+    let select = const {
+        match XOR.ilog2() {
+            0 => 0b1010_1010_1010_1010,
+            1 => 0b1100_1100_1100_1100,
+            2 => 0b1111_0000_1111_0000,
+            3 => 0b1111_1111_0000_0000,
+            _ => unimplemented!(),
+        }
     };
 
-    simd.swizzle_dyn_within_blocks_u16x16(
-        swap,
-        u8x32::from_fn(simd, |index| decode(SWIZZLE, index as u8)),
-    )
+    *input = mask16x16::from_bitmask(simd, select).select(max, min);
 }
+
+const INDICES: [u8; 32] = {
+    let mut indices = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        indices[i as usize] = i % 16;
+        i += 1;
+    }
+    indices
+};
 
 #[cfg(test)]
 mod tests {
