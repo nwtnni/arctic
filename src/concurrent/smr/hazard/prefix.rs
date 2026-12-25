@@ -74,7 +74,7 @@ impl Be {
         let bits = if cfg!(feature = "stat") {
             // Avoid clobbering logical age counter
             // Bits is > 0 (>= 8), since there can be no key with length 0
-            bits - 8
+            bits.saturating_sub(8)
         } else {
             bits
         };
@@ -209,7 +209,7 @@ impl Le {
         let bits = if cfg!(feature = "stat") {
             // Avoid clobbering logical age counter
             // Bits is > 0 (>= 8), since there can be no key with length 0
-            bits - 8
+            bits.saturating_sub(8)
         } else {
             bits
         };
@@ -346,7 +346,7 @@ impl Le128 {
         let bits = if cfg!(feature = "stat") {
             // Avoid clobbering logical age counter
             // Bits is > 0 (>= 8), since there can be no key with length 0
-            bits - 8
+            bits.saturating_sub(8)
         } else {
             bits
         };
