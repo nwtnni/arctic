@@ -375,3 +375,49 @@ where
 
     map
 }
+
+#[test]
+fn scan_fold_matches_next() {
+    let map = ConcurrentMap::<u64, u64>::default();
+    for k in 0u64..128 {
+        map.upsert(k * 3, k * 10 + 1);
+    }
+
+    for order in [Order::Ascend, Order::Descend] {
+        let next_entries: Vec<_> = {
+            let range = map.range(30..=300);
+            let mut it = range.entries(order);
+            let mut out = Vec::new();
+            while let Some(item) = it.next() {
+                out.push(item);
+            }
+            out
+        };
+        let fold_entries = map
+            .range(30..=300)
+            .entries(order)
+            .fold(Vec::new(), |mut acc, item| {
+                acc.push(item);
+                acc
+            });
+        assert_eq!(fold_entries, next_entries);
+
+        let next_values: Vec<_> = {
+            let range = map.range(30..=300);
+            let mut it = range.values(order);
+            let mut out = Vec::new();
+            while let Some(v) = it.next() {
+                out.push(v);
+            }
+            out
+        };
+        let fold_values = map
+            .range(30..=300)
+            .values(order)
+            .fold(Vec::new(), |mut acc, v| {
+                acc.push(v);
+                acc
+            });
+        assert_eq!(fold_values, next_values);
+    }
+}

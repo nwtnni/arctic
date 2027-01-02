@@ -187,6 +187,7 @@ where
     // We only need to compare against the bounds on the exterior edges of this
     // triangle; everything in the interior is included in the range, and everything
     // in the exterior is excluded.
+    #[inline]
     fn try_fold<F, B, C>(&mut self, mut init: C, mut apply: F) -> ControlFlow<B, C>
     where
         F: FnMut(C, (&W, u64, NonNull<Atomic128<Edge<K::Edge>>>)) -> ControlFlow<B, C>,

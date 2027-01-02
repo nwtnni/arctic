@@ -110,9 +110,25 @@ where
 {
     type Item = (K, V);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.lend()
             .map(|(key, value)| (K::insert_to_key(key), value.to_owned()))
+    }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        match self.try_fold(init, |acc, (key, value)| {
+            ControlFlow::<core::convert::Infallible, _>::Continue(f(
+                acc,
+                (K::insert_to_key(key), value.to_owned()),
+            ))
+        }) {
+            ControlFlow::Continue(acc) => acc,
+        }
     }
 }
 
@@ -161,7 +177,20 @@ where
 {
     type Item = V;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.lend().map(ToOwned::to_owned)
+    }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        match self.try_fold(init, |acc, value| {
+            ControlFlow::<core::convert::Infallible, _>::Continue(f(acc, value.to_owned()))
+        }) {
+            ControlFlow::Continue(acc) => acc,
+        }
     }
 }

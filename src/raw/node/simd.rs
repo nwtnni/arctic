@@ -172,6 +172,7 @@ fn bitonic_step<const SWIZZLE: u64, const SELECT: u64, S: Simd>(
     mask16x16::from_bitmask(simd, SELECT).select(max, min)
 }
 
+#[inline(always)]
 fn swizzle<const SWIZZLE: u64, const SWAP: bool, S: Simd>(simd: S, input: u16x16<S>) -> u16x16<S> {
     // Lane-crossing comparison requires different code path
     let swap = if SWAP {
@@ -194,19 +195,18 @@ fn swizzle<const SWIZZLE: u64, const SWAP: bool, S: Simd>(simd: S, input: u16x16
 #[inline(always)]
 pub(super) fn compress_u8x16<S: Simd>(
     simd: S,
-    mask: mask8x16<S>,
+    mask: u16,
     lower: u8x16<S>,
     upper: u8x16<S>,
 ) -> u16x16<S> {
     #[cfg(target_arch = "x86_64")]
     if let Some(avx512) = simd.level().as_avx512() {
-        return compress_u8x16_avx512(avx512, mask.into(), lower.into(), upper.into())
-            .simd_into(simd);
+        return compress_u8x16_avx512(avx512, mask, lower.into(), upper.into()).simd_into(simd);
     }
 
     #[cfg(target_arch = "x86_64")]
     if let Some(avx2) = simd.level().as_avx2() {
-        return compress_u8x16_avx2(avx2, mask.into(), lower.into(), upper.into()).simd_into(simd);
+        return compress_u8x16_avx2(avx2, mask, lower.into(), upper.into()).simd_into(simd);
     }
 
     // FIXME: aarch64 kernel using compact, expand
@@ -214,11 +214,10 @@ pub(super) fn compress_u8x16<S: Simd>(
 
     // FIXME: optimize?
     // https://stackoverflow.com/questions/77834169/what-is-a-fast-fallback-algorithm-which-emulates-pdep-and-pext-in-software
-    let mask = mask.to_bitmask();
     let mut swizzle = simd.splat_u8x16(0);
     let mut j = 0;
     for i in 0..16 {
-        if (mask & (1u64 << i)) > 0 {
+        if (mask & (1u16 << i)) > 0 {
             swizzle.as_mut_array()[j] = i;
             j += 1;
         }
@@ -230,6 +229,7 @@ pub(super) fn compress_u8x16<S: Simd>(
 }
 
 fearless_simd::kernel! {
+    #[inline(always)]
     fn compress_u8x16_avx512(
         avx512: Avx512,
         mask: __mmask16,
@@ -251,9 +251,10 @@ fearless_simd::kernel! {
 fearless_simd::kernel! {
     // https://stackoverflow.com/a/36951611
     // https://stackoverflow.com/a/61431303
+    #[inline(always)]
     fn compress_u8x16_avx2(
         avx2: Avx2,
-        mask: __mmask16,
+        mask: u16,
         lower: __m128i,
         upper: __m128i,
     ) -> __m256i {
@@ -262,10 +263,8 @@ fearless_simd::kernel! {
         use core::arch::x86_64::_mm_cvtepu8_epi16;
         use core::arch::x86_64::_mm_cvtsi64_si128;
 
-        let mask: mask8x16<_> = mask.simd_into(avx2);
-
         // Expand each bit to a nibble
-        let mask = _pdep_u64(mask.to_bitmask(), 0x1111_1111_1111_1111)  * 0xF;
+        let mask = _pdep_u64(mask as u64, 0x1111_1111_1111_1111) * 0xF;
 
         // Select and compress masked nibbles
         let swizzle = _pext_u64(0xFEDC_BA98_7654_3210, mask);
