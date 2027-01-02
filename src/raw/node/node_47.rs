@@ -202,10 +202,27 @@ unsafe impl header::Header for Header {
     ) {
         // NOTE: only writers need to ensure meta consistency
         let len = self.len();
-        let indices = self.indices();
-        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
-            Header::keys_simd(simd, indices, len, lower, upper, iter);
-        })
+        let lo = lower.get();
+        let hi = upper.get();
+        if lo > u8::MIN || hi < u8::MAX {
+            let i = (lo >> 4) as usize;
+            let j = (hi >> 4) as usize;
+            let mut buf = [core::mem::MaybeUninit::<u128>::uninit(); 16];
+            let count = (j + 1).saturating_sub(i);
+            for (slot, row) in buf.iter_mut().zip(&self.indices[i..i + count]) {
+                slot.write(row.load(Ordering::Relaxed));
+            }
+            // SAFETY: `buf[..count]` was initialized in the loop above.
+            let rows = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u128>(), count) };
+            fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+                Header::keys_simd_bounded(simd, rows, len, lo, hi, iter);
+            })
+        } else {
+            let indices = self.indices();
+            fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+                Header::keys_simd_unbounded(simd, indices, len, iter);
+            })
+        }
     }
 
     fn min<L: node::Lower>(&self, _lower: L) -> Option<KeyIndex> {
@@ -274,41 +291,47 @@ impl Header {
         (row, col)
     }
 
+    #[inline]
     pub(super) fn len(&self) -> u8 {
         self.meta.load(Ordering::Relaxed).len()
     }
 
+    #[inline]
     pub(super) fn indices(&self) -> [u128; 16] {
         core::array::from_fn(|i| self.indices[i].load(Ordering::Relaxed))
     }
 
     #[inline(always)]
-    fn keys_simd<S: Simd, L: node::Lower, U: node::Upper>(
+    fn keys_simd_bounded<S: Simd>(
         simd: S,
-        indices: [u128; 16],
-        len: u8,
-        lower: L,
-        upper: U,
+        rows: &[u128],
+        max_len: u8,
+        lo: u8,
+        hi: u8,
         out: &mut KeyIter47,
     ) {
-        validate!(len <= 0x7F, "AVX2 only supports signed byte comparison");
+        validate!(max_len <= 0x7F, "AVX2 only supports signed byte comparison");
 
-        let len_i8x16 = simd.splat_i8x16(len as i8);
-        let mut len = 0;
+        let len_i8x16 = simd.splat_i8x16(max_len as i8);
+        let mut len = 0u8;
 
-        if lower.get() > u8::MIN || upper.get() < u8::MAX {
-            let i = lower.get() / 16;
-            let j = upper.get() / 16;
+        let i = lo >> 4;
+        let j = hi >> 4;
+        let mut keys = u8x16::from_fn(simd, |index| index as u8 + 16 * i);
 
-            let mut keys = u8x16::from_fn(simd, |index| index as u8 + 16 * i);
+        for (offset, &chunk) in rows.iter().enumerate() {
+            let row = i + offset as u8;
+            let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
 
-            for chunk in indices[i as usize..=j as usize].iter().copied() {
-                let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
+            let mut mask = chunk.cast_signed().simd_lt(len_i8x16).to_bitmask() as u16;
+            if row == i {
+                mask &= !0u16 << (lo & 15);
+            }
+            if row == j {
+                mask &= !0u16 >> (15 - (hi & 15));
+            }
 
-                let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
-                let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
-                let mask = mask_len & mask_range;
-
+            if mask != 0 {
                 let compressed = node::simd::compress_u8x16(simd, mask, chunk, keys);
 
                 let slice = unsafe {
@@ -318,28 +341,43 @@ impl Header {
                 };
 
                 compressed.store_slice(slice);
-                keys += simd.splat_u8x16(16);
-                len += mask.to_bitmask().count_ones() as u8;
+                len += mask.count_ones() as u8;
             }
-        } else {
-            let mut keys = u8x16::from_fn(simd, |index| index as u8);
+            keys += simd.splat_u8x16(16);
+        }
 
-            for chunk in indices.iter().copied() {
-                let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
+        out.0.head = 0;
+        out.0.tail = len;
+    }
 
-                let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
-                let compressed = node::simd::compress_u8x16(simd, mask_len, chunk, keys);
+    #[inline(always)]
+    fn keys_simd_unbounded<S: Simd>(
+        simd: S,
+        indices: [u128; 16],
+        max_len: u8,
+        out: &mut KeyIter47,
+    ) {
+        validate!(max_len <= 0x7F, "AVX2 only supports signed byte comparison");
 
-                let slice = unsafe {
-                    core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
-                        &mut out.0.entries[len as usize..][..16],
-                    )
-                };
+        let len_i8x16 = simd.splat_i8x16(max_len as i8);
+        let mut len = 0u8;
+        let mut keys = u8x16::from_fn(simd, |index| index as u8);
 
-                compressed.store_slice(slice);
-                keys += simd.splat_u8x16(16);
-                len += mask_len.to_bitmask().count_ones() as u8;
-            }
+        for chunk in indices {
+            let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
+
+            let mask = chunk.cast_signed().simd_lt(len_i8x16).to_bitmask() as u16;
+            let compressed = node::simd::compress_u8x16(simd, mask, chunk, keys);
+
+            let slice = unsafe {
+                core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
+                    &mut out.0.entries[len as usize..][..16],
+                )
+            };
+
+            compressed.store_slice(slice);
+            keys += simd.splat_u8x16(16);
+            len += mask.count_ones() as u8;
         }
 
         out.0.head = 0;
@@ -459,5 +497,125 @@ impl proptest::arbitrary::Arbitrary for Header {
                 }
             })
             .boxed()
+    }
+}
+
+#[cfg(all(test, not(feature = "shuttle")))]
+mod tests {
+    use fearless_simd::Level;
+
+    use crate::raw::edge;
+    use crate::raw::iter::Unbound;
+    use crate::raw::node::header::Header as _;
+    use crate::raw::node::iter::{KeyIndex, KeyIter47};
+    use crate::raw::node::node_47::{Header, Node47};
+
+    fn scalar_keys(header: &Header, lo: u8, hi: u8) -> Vec<KeyIndex> {
+        if lo > hi {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for key in lo..=hi {
+            if let Some(index) = header.get(key) {
+                out.push(KeyIndex { key, index });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn keys_bounded_and_unbounded_across_simd_levels() {
+        // Keys spanning row 0 boundaries (0, 1, 14, 15), interior rows, empty rows, and row 15 (240, 254, 255)
+        let keys: Vec<u8> = vec![
+            0, 1, 14, 15, 16, 17, 30, 31, 32, 47, 48, 63, 64, 79, 127, 128, 129, 143, 144, 159,
+            192, 207, 224, 239, 240, 241, 254, 255,
+        ];
+        let edges = vec![edge::Raw::NULL; keys.len()];
+        let node = unsafe { Node47::new_unchecked(&keys, &edges) };
+        let header = &node.0.header;
+
+        let bounds = [
+            (0u8, 255u8),
+            (0, 0),
+            (0, 15),
+            (1, 14),
+            (15, 15),
+            (15, 16),
+            (16, 31),
+            (14, 33),
+            (32, 127),
+            (80, 126), // strictly empty interior rows
+            (127, 128),
+            (239, 240),
+            (240, 255),
+            (255, 255),
+            (20, 10), // reversed across rows
+            (25, 20), // reversed within same row
+        ];
+
+        // Test through Header::keys (default runtime SIMD level)
+        let mut iter = KeyIter47::default();
+        header.keys(
+            Unbound::<()>::default(),
+            Unbound::<()>::default(),
+            &mut iter,
+        );
+        assert_eq!(iter.collect::<Vec<_>>(), scalar_keys(header, 0, 255));
+
+        for (lo, hi) in bounds {
+            header.keys(Some(lo), Some(hi), &mut iter);
+            assert_eq!(
+                iter.collect::<Vec<_>>(),
+                scalar_keys(header, lo, hi),
+                "Header::keys mismatch for {lo}..={hi}"
+            );
+        }
+
+        // Test every available SIMD level including AVX-512, AVX2, and SSE2 (portable fallback in compress_u8x16)
+        let native = Level::new();
+        let mut levels = vec![Level::baseline(), native];
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: SSE2 is guaranteed on all x86-64 targets.
+            levels.push(Level::Sse2(unsafe {
+                fearless_simd::Sse2::assume_supported()
+            }));
+            if native.as_avx512().is_some() {
+                // SAFETY: Avx512 implies all x86-64-v3 (Avx2) features.
+                levels.push(Level::Avx2(unsafe {
+                    fearless_simd::Avx2::assume_supported()
+                }));
+            }
+        }
+
+        let len = header.len();
+        let all_indices = header.indices();
+        for level in levels {
+            let mut out = KeyIter47::default();
+            fearless_simd::dispatch!(level, simd => {
+                Header::keys_simd_unbounded(simd, all_indices, len, &mut out);
+            });
+            assert_eq!(
+                out.collect::<Vec<_>>(),
+                scalar_keys(header, 0, 255),
+                "unbounded mismatch at level {level:?}"
+            );
+
+            for (lo, hi) in bounds {
+                let i = (lo >> 4) as usize;
+                let j = (hi >> 4) as usize;
+                let count = (j + 1).saturating_sub(i);
+                let rows = &all_indices[i..i + count];
+                let mut out = KeyIter47::default();
+                fearless_simd::dispatch!(level, simd => {
+                    Header::keys_simd_bounded(simd, rows, len, lo, hi, &mut out);
+                });
+                assert_eq!(
+                    out.collect::<Vec<_>>(),
+                    scalar_keys(header, lo, hi),
+                    "bounded {lo}..={hi} mismatch at level {level:?}"
+                );
+            }
+        }
     }
 }

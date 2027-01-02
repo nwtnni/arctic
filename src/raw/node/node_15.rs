@@ -9,7 +9,6 @@ use fearless_simd::Simd;
 use fearless_simd::SimdBase as _;
 use fearless_simd::SimdFrom as _;
 use fearless_simd::SimdMask as _;
-use fearless_simd::mask8x16;
 use fearless_simd::u8x16;
 use fearless_simd::u16x16;
 
@@ -221,11 +220,11 @@ impl Header {
         let indices = u8x16::from_fn(simd, |index| index as u8);
 
         let (iter, len) = if lower.get() > u8::MIN || upper.get() < u8::MAX {
-            let mask_len = mask8x16::from_bitmask(simd, (1u64 << len) - 1);
+            let mask_len = ((1u32 << len) - 1) as u16;
             let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
 
-            let mask = mask_len & mask_range;
-            let len = mask.to_bitmask().count_ones() as u8;
+            let mask = mask_len & (mask_range.to_bitmask() as u16);
+            let len = mask.count_ones() as u8;
             (node::simd::compress_u8x16(simd, mask, indices, keys), len)
         } else {
             (node::simd::interleave(simd, indices, keys), len)

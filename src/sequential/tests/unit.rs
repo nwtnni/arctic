@@ -305,3 +305,61 @@ fn range_reversed_bound_31ae57871b7b5789f21d5f9bcb939ae7ccaf945d() {
     assert_eq!(map.range(64..=32).entries(Order::Ascend).count(), 0);
     assert_eq!(map.range(64..=32).entries(Order::Descend).count(), 0);
 }
+
+#[test]
+fn scan_fold_matches_next() {
+    let mut map = SequentialMap::<u64, u64>::new();
+    for k in 0u64..128 {
+        map.insert(k * 3, k * 10 + 1).unwrap();
+    }
+
+    for order in [Order::Ascend, Order::Descend] {
+        let next_entries: Vec<(u64, u64)> = {
+            let range = map.range(30..=300);
+            let mut it = range.entries(order);
+            let mut out = Vec::new();
+            while let Some((k, &v)) = it.next() {
+                out.push((k, v));
+            }
+            out
+        };
+        let fold_entries =
+            map.range(30..=300)
+                .entries(order)
+                .fold(Vec::new(), |mut acc, (k, &v)| {
+                    acc.push((k, v));
+                    acc
+                });
+        assert_eq!(fold_entries, next_entries);
+
+        let fold_values = map
+            .range(30..=300)
+            .values(order)
+            .fold(Vec::new(), |mut acc, &v| {
+                acc.push(v);
+                acc
+            });
+        let expected_values: Vec<u64> = next_entries.iter().map(|&(_, v)| v).collect();
+        assert_eq!(fold_values, expected_values);
+
+        let mut_sum = map
+            .range_mut(30..=300)
+            .entries_mut(order)
+            .fold(0u64, |acc, (_, v)| {
+                *v += 1;
+                acc + *v
+            });
+        let expected_sum: u64 = expected_values.iter().map(|v| v + 1).sum();
+        assert_eq!(mut_sum, expected_sum);
+
+        let mut_val_sum = map
+            .range_mut(30..=300)
+            .values_mut(order)
+            .fold(0u64, |acc, v| {
+                *v -= 1;
+                acc + *v
+            });
+        let orig_sum: u64 = expected_values.iter().sum();
+        assert_eq!(mut_val_sum, orig_sum);
+    }
+}

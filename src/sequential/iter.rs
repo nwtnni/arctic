@@ -143,6 +143,21 @@ where
         self.lend()
             .map(|(key, value)| (K::insert_to_key(key), value))
     }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        match self.try_fold(init, |acc, (key, value)| {
+            ControlFlow::<core::convert::Infallible, _>::Continue(f(
+                acc,
+                (K::insert_to_key(key), value),
+            ))
+        }) {
+            ControlFlow::Continue(acc) => acc,
+        }
+    }
 }
 
 /// Iterator over keys and mutable references to values.
@@ -197,6 +212,21 @@ where
         self.lend()
             .map(|(key, value)| (K::insert_to_key(key), value))
     }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        match self.try_fold(init, |acc, (key, value)| {
+            ControlFlow::<core::convert::Infallible, _>::Continue(f(
+                acc,
+                (K::insert_to_key(key), value),
+            ))
+        }) {
+            ControlFlow::Continue(acc) => acc,
+        }
+    }
 }
 
 /// Iterator over references to values.
@@ -239,6 +269,18 @@ where
             .lend()
             .map(|(_, edge)| unsafe { Edge::as_value_unchecked(edge).cast::<V>().as_ref() })
     }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        match self.try_fold(init, |acc, value| {
+            ControlFlow::<core::convert::Infallible, _>::Continue(f(acc, value))
+        }) {
+            ControlFlow::Continue(acc) => acc,
+        }
+    }
 }
 
 /// Iterator over mutable references to values.
@@ -280,5 +322,17 @@ where
         self.inner
             .lend()
             .map(|(_, edge)| unsafe { Edge::as_value_unchecked(edge).cast::<V>().as_mut() })
+    }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        match self.try_fold(init, |acc, value| {
+            ControlFlow::<core::convert::Infallible, _>::Continue(f(acc, value))
+        }) {
+            ControlFlow::Continue(acc) => acc,
+        }
     }
 }
